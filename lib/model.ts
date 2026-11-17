@@ -13,6 +13,14 @@
 // could only capture fees on the flow: only a small addressable share of its TVL is priced).
 // The result is capped, rounded to whole dollars and ranked. Nothing here is a list of
 // names: feed the program a different snapshot and it prices that universe the same way.
+//
+// Two honesty checks ride along with the board. Each row also carries an implied range: the
+// same arithmetic priced at its category's first and third quartile multiples, so the reader
+// sees the traded spread the point value sits inside. And the whole fit is validated out of
+// sample: the traded protocols are dealt into five folds, each fold is priced by a refit on
+// the other four, and the dashboard reports how far those held-out prices landed from the
+// market caps the snapshot records — for the category multiples and for one field-wide
+// multiple alike, so the reader can see what the categories earn.
 
 export interface Protocol {
   slug: string;
@@ -59,7 +67,43 @@ export interface RadarRow extends BoardRow {
   seasoning_factor: number;
   custody: boolean;
   addressable_tvl_usd: number;
+  value_low_usd: number;
+  value_high_usd: number;
   comparables: { name: string; symbol: string | null; mcap_usd: number; tvl_usd: number; ratio: number }[];
+}
+
+/** How one estimator priced the held-out protocols of the validation: the summary numbers. */
+export interface ValidationScore {
+  n: number;
+  typical_miss: number;
+  within_2x_pct: number;
+  within_3x_pct: number;
+  median_ratio: number;
+}
+
+/** One fold of the out-of-sample check: the multiples were refit without these protocols. */
+export interface ValidationFold {
+  fold: number;
+  held_out: number;
+  category: ValidationScore;
+  field_only: ValidationScore;
+}
+
+/**
+ * The out-of-sample check, run on every build from the snapshot itself. The traded protocols
+ * are split into five folds by slug order; each fold in turn is priced by multiples fitted on
+ * the other four, so no protocol is ever priced by a multiple its own record helped set. Two
+ * estimators are scored: the board's category multiples, and one field-wide multiple for
+ * everything. Protocols whose recorded market cap is $0 or less cannot be scored on a ratio
+ * scale; they are counted in `excluded` and still inform the board's medians.
+ */
+export interface Validation {
+  folds: ValidationFold[];
+  pooled_category: ValidationScore;
+  pooled_field_only: ValidationScore;
+  scored: number;
+  excluded: number;
+  traded: number;
 }
 
 export interface Radar {
@@ -70,6 +114,7 @@ export interface Radar {
   early_size: number;
   live_size: number;
   watchlist_size: number;
+  validation: Validation;
   model: {
     global_median_ratio: number;
     shrink_weight: number;
@@ -104,6 +149,21 @@ function median(sorted: number[]): number {
   if (sorted.length === 0) return 0;
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/** A quantile of a sorted array by linear interpolation between the closest ranks. */
+function quantile(sorted: number[], t: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0]!;
+  const pos = t * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return lo === hi ? sorted[lo]! : sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
+/** Shrink one category statistic toward the field's, with the model's pseudo-count. */
+function shrink(value: number, field: number, n: number): number {
+  return (n * value + SHRINK_WEIGHT * field) / (n + SHRINK_WEIGHT);
 }
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -149,12 +209,11 @@ export function seasoningFactor(age: number | null): number {
   return 0.82 + 0.33 * (1 - Math.exp(-days / 600));
 }
 
-/** The category multiples: medians of mcap/TVL over the protocols that record a token. */
-export function categoryMultiples(snapshot: Snapshot): {
+/** Fit the multiples on one list of traded protocols: the board's fit, and each fold's refit. */
+function fitMultiples(live: Protocol[]): {
   globalMedian: number;
   byCategory: Map<string, { live: number; medianRatio: number; used: number }>;
 } {
-  const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0);
   const all = live.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
   const globalMedian = median(all);
   const groups = new Map<string, number[]>();
@@ -168,10 +227,52 @@ export function categoryMultiples(snapshot: Snapshot): {
   for (const [key, ratios] of groups) {
     ratios.sort((a, b) => a - b);
     const med = median(ratios);
-    const shrunk = (ratios.length * med + SHRINK_WEIGHT * globalMedian) / (ratios.length + SHRINK_WEIGHT);
-    byCategory.set(key, { live: ratios.length, medianRatio: med, used: clamp(shrunk, MULTIPLE_FLOOR, MULTIPLE_CAP) });
+    byCategory.set(key, {
+      live: ratios.length,
+      medianRatio: med,
+      used: clamp(shrink(med, globalMedian, ratios.length), MULTIPLE_FLOOR, MULTIPLE_CAP),
+    });
   }
   return { globalMedian, byCategory };
+}
+
+/** The category multiples: medians of mcap/TVL over the protocols that record a token. */
+export function categoryMultiples(snapshot: Snapshot): {
+  globalMedian: number;
+  byCategory: Map<string, { live: number; medianRatio: number; used: number }>;
+} {
+  return fitMultiples(snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0));
+}
+
+/**
+ * The traded spread inside each category: the shrunk first and third quartiles of mcap/TVL.
+ * A row's implied range prices it at its category's quartiles instead of its median, so the
+ * reader sees how widely the traded members of the category actually disagree.
+ */
+export function categorySpreads(snapshot: Snapshot): {
+  byCategory: Map<string, { low: number; high: number }>;
+  field: { low: number; high: number };
+} {
+  const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0);
+  const all = live.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
+  const fieldLow = quantile(all, 0.25);
+  const fieldHigh = quantile(all, 0.75);
+  const groups = new Map<string, number[]>();
+  for (const p of live) {
+    const key = p.category ?? '(uncategorised)';
+    const arr = groups.get(key) ?? [];
+    arr.push(p.mcap_usd! / p.tvl_usd);
+    groups.set(key, arr);
+  }
+  const byCategory = new Map<string, { low: number; high: number }>();
+  for (const [key, ratios] of groups) {
+    ratios.sort((a, b) => a - b);
+    byCategory.set(key, {
+      low: clamp(shrink(quantile(ratios, 0.25), fieldLow, ratios.length), MULTIPLE_FLOOR, MULTIPLE_CAP),
+      high: clamp(shrink(quantile(ratios, 0.75), fieldHigh, ratios.length), MULTIPLE_FLOOR, MULTIPLE_CAP),
+    });
+  }
+  return { byCategory, field: { low: clamp(fieldLow, MULTIPLE_FLOOR, MULTIPLE_CAP), high: clamp(fieldHigh, MULTIPLE_FLOOR, MULTIPLE_CAP) } };
 }
 
 /** The multiple a category prices at; a category with no traded member prices at the field's. */
@@ -182,6 +283,59 @@ function multipleFor(
   const hit = table.byCategory.get(category ?? '(uncategorised)');
   if (hit !== undefined) return { multiple: hit.used, live: hit.live, medianRatio: hit.medianRatio };
   return { multiple: clamp(table.globalMedian, MULTIPLE_FLOOR, MULTIPLE_CAP), live: 0, medianRatio: table.globalMedian };
+}
+
+const VALIDATION_FOLDS = 5;
+
+/** Score a set of (predicted, actual) market caps on the ratio scale the model prices on. */
+function scorePredictions(pairs: { predicted: number; actual: number }[]): ValidationScore {
+  const logErrors = pairs.map((x) => Math.abs(Math.log(x.predicted / x.actual))).sort((a, b) => a - b);
+  const ratios = pairs.map((x) => x.predicted / x.actual).sort((a, b) => a - b);
+  const within = (factor: number) => pairs.filter((x) => x.predicted / x.actual >= 1 / factor && x.predicted / x.actual <= factor).length;
+  return {
+    n: pairs.length,
+    typical_miss: Math.round(Math.exp(median(logErrors)) * 100) / 100,
+    within_2x_pct: Math.round((within(2) / pairs.length) * 1000) / 10,
+    within_3x_pct: Math.round((within(3) / pairs.length) * 1000) / 10,
+    median_ratio: Math.round(median(ratios) * 100) / 100,
+  };
+}
+
+/**
+ * The out-of-sample check the dashboard reports. The scoreable traded protocols (a recorded
+ * market cap above $0) are ordered by slug and dealt into five folds; each fold is priced by
+ * a fit on the remaining traded protocols — the board's own fit rule, run on the training
+ * part only — once with category multiples and once with the single field-wide multiple.
+ */
+export function validateModel(snapshot: Snapshot): Validation {
+  const traded = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0);
+  const scoreable = traded.filter((p) => p.mcap_usd! > 0).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const folds: ValidationFold[] = [];
+  const pooledCategory: { predicted: number; actual: number }[] = [];
+  const pooledField: { predicted: number; actual: number }[] = [];
+  for (let fold = 0; fold < VALIDATION_FOLDS; fold++) {
+    const heldOut = scoreable.filter((_, i) => i % VALIDATION_FOLDS === fold);
+    const heldSlugs = new Set(heldOut.map((p) => p.slug));
+    const fit = fitMultiples(traded.filter((p) => !heldSlugs.has(p.slug)));
+    const byCategory: { predicted: number; actual: number }[] = [];
+    const fieldOnly: { predicted: number; actual: number }[] = [];
+    for (const p of heldOut) {
+      const { multiple } = multipleFor(p.category, fit);
+      byCategory.push({ predicted: p.tvl_usd * multiple, actual: p.mcap_usd! });
+      fieldOnly.push({ predicted: p.tvl_usd * clamp(fit.globalMedian, MULTIPLE_FLOOR, MULTIPLE_CAP), actual: p.mcap_usd! });
+    }
+    folds.push({ fold: fold + 1, held_out: heldOut.length, category: scorePredictions(byCategory), field_only: scorePredictions(fieldOnly) });
+    pooledCategory.push(...byCategory);
+    pooledField.push(...fieldOnly);
+  }
+  return {
+    folds,
+    pooled_category: scorePredictions(pooledCategory),
+    pooled_field_only: scorePredictions(pooledField),
+    scored: scoreable.length,
+    excluded: traded.length - scoreable.length,
+    traded: traded.length,
+  };
 }
 
 /** Gas and fee reality by the chain a position lives on, in words a plan can carry. */
@@ -333,6 +487,8 @@ export function farmSteps(p: Protocol, implied: number): string[] {
 /** Price every pre-token protocol in the snapshot and rank the board by implied value. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Radar } {
   const table = categoryMultiples(snapshot);
+  const spreads = categorySpreads(snapshot);
+  const validation = validateModel(snapshot);
   const watch = new Set(snapshot.watchlist);
   const asOf = snapshot.as_of;
 
@@ -356,6 +512,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const age = ageDays(p, asOf);
     const seasoning = seasoningFactor(age);
     const implied = Math.max(1, Math.min(VALUE_CAP, Math.round(addressable * multiple * momentum * seasoning)));
+    const spread = spreads.byCategory.get(p.category ?? '(uncategorised)') ?? spreads.field;
+    const valueLow = Math.max(1, Math.min(implied, Math.round(addressable * spread.low * momentum * seasoning)));
+    const valueHigh = Math.max(implied, Math.min(VALUE_CAP, Math.round(addressable * spread.high * momentum * seasoning)));
     const comps = (liveByCategory.get(p.category ?? '(uncategorised)') ?? []).slice(0, 3).map((c) => ({
       name: c.name,
       symbol: c.symbol,
@@ -383,6 +542,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       seasoning_factor: Math.round(seasoning * 1000) / 1000,
       custody,
       addressable_tvl_usd: addressable,
+      value_low_usd: valueLow,
+      value_high_usd: valueHigh,
       comparables: comps,
     });
   }
@@ -403,6 +564,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     early_size: rows.length,
     live_size: snapshot.protocols.length - rows.length,
     watchlist_size: snapshot.watchlist.length,
+    validation,
     model: {
       global_median_ratio: Math.round(table.globalMedian * 1000) / 1000,
       shrink_weight: SHRINK_WEIGHT,

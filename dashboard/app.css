@@ -93,7 +93,20 @@ table#board { border-collapse: collapse; width: 100%; min-width: 62rem; }
 .chains { color: var(--muted); font-size: .85rem; }
 .up { color: var(--green); } .down { color: var(--red); }
 td.imp { color: var(--teal); font-weight: 600; }
+td.range { color: var(--muted); font-size: .85rem; }
 .hint { color: var(--faint); font-size: .85rem; }
+
+#validation-view { margin: 1.6rem 0 .4rem; border-top: 1px solid var(--line); padding-top: 1.1rem; }
+#validation-view h2 { margin: 0 0 .5rem; font-size: 1.25rem; }
+.val-lede { color: var(--muted); max-width: 62rem; margin: 0 0 .9rem; }
+.val-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; margin-bottom: .8rem; }
+@media (max-width: 60rem) { .val-grid { grid-template-columns: 1fr; } }
+#validation-view details { margin-bottom: 1rem; }
+#validation-view summary { cursor: pointer; color: var(--teal); font-size: .9rem; }
+table.val-table { border-collapse: collapse; margin-top: .6rem; font-size: .85rem; }
+table.val-table th, table.val-table td { padding: .28rem .9rem .28rem 0; text-align: right; font-family: var(--mono); border-bottom: 1px solid var(--line); }
+table.val-table th { color: var(--faint); font-weight: 500; }
+table.val-table td:first-child, table.val-table th:first-child { text-align: left; font-family: var(--sans); }
 
 #detail-view { padding-bottom: 1rem; }
 .back { background: none; border: 1px solid var(--line); color: var(--teal); border-radius: .45rem; padding: .45rem .9rem; cursor: pointer; font-size: .9rem; }

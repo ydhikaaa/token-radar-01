@@ -56,6 +56,47 @@ function renderModel() {
     `A wrapped, staked, bridged or exchange product holds other people's assets, so only ` +
     `<b>${Math.round(m.custody_share * 100)}%</b> of its TVL is addressable — a launch token could capture fees, not the float.</span>` +
     `<details><summary>Category multiples</summary><table><thead><tr><th>Category</th><th>Traded</th><th>Median mcap/TVL</th><th>Used</th></tr></thead><tbody>${cats}</tbody></table></details>`;
+  renderValidation();
+}
+
+/* ---------- the out-of-sample check: the fit, tested on protocols it never saw ---------- */
+function scoreCells(s) {
+  return `<td>${s.typical_miss.toFixed(2)}×</td><td>${s.within_2x_pct.toFixed(1)}%</td><td>${s.within_3x_pct.toFixed(1)}%</td><td>${s.median_ratio.toFixed(2)}</td>`;
+}
+function renderValidation() {
+  const v = R.validation;
+  if (!v) { $('validation-view').innerHTML = ''; return; }
+  const c = v.pooled_category, f = v.pooled_field_only;
+  const folds = v.folds
+    .map((x) => `<tr><td>Fold ${x.fold}</td><td>${x.held_out}</td><td>${x.category.typical_miss.toFixed(2)}×</td><td>${x.field_only.typical_miss.toFixed(2)}×</td><td>${x.category.within_3x_pct.toFixed(1)}%</td><td>${x.field_only.within_3x_pct.toFixed(1)}%</td></tr>`)
+    .join('');
+  $('validation-view').innerHTML = `
+    <h2>Does the model price tokens it has never seen?</h2>
+    <p class="val-lede">Before trusting the multiples, the radar tests them out of sample. The ${v.traded} protocols that
+    record a token are dealt into five folds by slug order; each fold in turn is priced by multiples fitted on the
+    other four, so no protocol is priced by a yardstick its own record helped set. ${v.excluded} record a market cap of
+    $0 or less and cannot be scored on a ratio scale — they still inform the board's medians — leaving ${v.scored} scored.</p>
+    <div class="val-grid">
+      <div class="card"><h3>Category multiples — the board's model</h3>
+        <div class="big">${c.typical_miss.toFixed(2)}×</div>
+        <p>Typical miss on a held-out token: half the ${c.n} predictions landed within ${c.typical_miss.toFixed(2)}× of the
+        recorded market cap, ${c.within_3x_pct.toFixed(1)}% within 3×, and the median prediction was ${c.median_ratio.toFixed(2)}× the actual cap.</p></div>
+      <div class="card"><h3>One field-wide multiple — the baseline</h3>
+        <div class="big">${f.typical_miss.toFixed(2)}×</div>
+        <p>Pricing every held-out token at the single field median instead: a typical miss of ${f.typical_miss.toFixed(2)}× and a
+        median prediction of ${f.median_ratio.toFixed(2)}× the actual cap. The categories earn their keep — a thinner typical
+        miss, and predictions centred nearer the market — but the spread inside any category stays wide, which is why
+        every row of the board also carries the range its category's traded members actually span.</p></div>
+    </div>
+    <details><summary>Fold by fold</summary>
+      <table class="val-table"><thead><tr><th>Fold</th><th>Held out</th><th>Category miss</th><th>Field miss</th><th>Category within 3×</th><th>Field within 3×</th></tr></thead>
+      <tbody>${folds}</tbody></table>
+      <table class="val-table"><thead><tr><th>Pooled</th><th>Typical miss</th><th>Within 2×</th><th>Within 3×</th><th>Median predicted / actual</th></tr></thead>
+      <tbody>
+        <tr><td>Category multiples</td>${scoreCells(c)}</tr>
+        <tr><td>One field multiple</td>${scoreCells(f)}</tr>
+      </tbody></table>
+    </details>`;
 }
 
 /* ---------- the board ---------- */
@@ -99,9 +140,14 @@ function renderBoard() {
         <td class="num">${ageText(r.age_days)}</td>
         <td class="num">${r.base_multiple.toFixed(2)}×</td>
         <td class="num imp">${money(r.implied_value_usd)}</td>
+        <td class="num range">${money(r.value_low_usd)} – ${money(r.value_high_usd)}</td>
       </tr>`,
     )
     .join('');
+  for (const th of document.querySelectorAll('#board thead th[data-sort]')) {
+    if (th.dataset.label === undefined) th.dataset.label = th.textContent;
+    th.textContent = th.dataset.label + (state.sort === th.dataset.sort ? (state.dir === 1 ? ' ↑' : ' ↓') : '');
+  }
   for (const tr of $('rows').querySelectorAll('tr')) {
     tr.addEventListener('click', () => { location.hash = `#/p/${tr.dataset.slug}`; });
   }
@@ -136,7 +182,10 @@ function renderDetail(r) {
     </div>
     <div class="detail-grid">
       <div class="card"><h3>Implied value</h3><div class="big">${money(r.implied_value_usd)}</div>
-        <p>What a token would be worth if ${esc(r.name)}'s record stayed as the snapshot holds it.</p></div>
+        <p>What a token would be worth if ${esc(r.name)}'s record stayed as the snapshot holds it.</p>
+        <p><b>Traded-spread range: ${money(r.value_low_usd)} – ${money(r.value_high_usd)}.</b> The same arithmetic at the
+        25th and 75th percentile multiples of the traded members of its category — how far apart those members
+        actually price, stated on the row instead of hidden behind the point value.</p></div>
       <div class="card"><h3>Total value locked</h3><div class="big">${money(r.tvl_usd)}</div>
         <p>7-day change ${r.change_7d === null ? 'unreported' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`} · tracked by DefiLlama since ${esc(r.listed_at ?? 'an unrecorded date')} (${ageText(r.age_days)}).</p></div>
       <div class="card"><h3>The model's arithmetic</h3>
@@ -166,11 +215,13 @@ function route() {
   if (r) {
     renderDetail(r);
     $('board-view').hidden = true;
+    $('validation-view').hidden = true;
     $('detail-view').hidden = false;
     window.scrollTo(0, 0);
   } else {
     $('detail-view').hidden = true;
     $('board-view').hidden = false;
+    $('validation-view').hidden = false;
   }
 }
 

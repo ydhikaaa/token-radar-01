@@ -41,6 +41,19 @@ token-bearing protocols are set aside as the comparables the multiples come from
 the model is a list of names: run the program on a different snapshot and it prices that
 universe the same way.
 
+- **Implied range.** A point value hides how widely a category's traded members disagree,
+  so every row also carries the same arithmetic priced at its category's 25th and 75th
+  percentile multiples (shrunk the same way, toward the field's quartiles). The board shows
+  the range beside the value; the detail view states it in words.
+- **Out-of-sample validation.** The dashboard's validation section reports a five-fold
+  holdout the program runs on every build: the 128 traded protocols with a recorded market
+  cap above $0 (16 more record $0 or less and cannot be scored on a ratio scale) are dealt
+  into five folds by slug order, each fold is priced by a refit on the other four, and the
+  errors are pooled. On this snapshot the board's category multiples price a held-out token
+  with a typical miss of 4.20× (36.7% within 3×, median prediction 0.88× the recorded cap),
+  against 5.29× for a single field-wide multiple (36.7% within 3×, median 0.73×) — the
+  categories earn their keep, and the fold-by-fold table is on the page for anyone to check.
+
 ## Farm plans
 
 Every row carries five concrete steps generated from its own record: a setup sized to its
