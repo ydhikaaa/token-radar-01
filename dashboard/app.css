@@ -132,4 +132,12 @@ ol.steps li::marker { color: var(--teal); font-family: var(--mono); }
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
 @media (max-width: 60rem) { .cols { grid-template-columns: 1fr; } main { padding: 1rem; } .topbar { padding: 1.1rem 1rem .9rem; } }
 
+.falls { font-family: var(--mono); font-size: .86rem; }
+.falls div { display: flex; justify-content: space-between; gap: 1rem; padding: .3rem 0; border-bottom: 1px dashed var(--line); color: var(--muted); }
+.falls div.total { border-bottom: 0; }
+.falls b { color: var(--text); font-weight: 600; white-space: nowrap; }
+.falls div.total b { color: var(--teal); font-size: 1.05rem; }
+.trial-note { display: block; color: var(--faint); font-size: .78rem; }
+.sens-card { margin-bottom: .7rem; }
+
 footer { padding: 1.2rem 2rem 2rem; color: var(--faint); font-size: .85rem; max-width: 96rem; margin: 0 auto; }

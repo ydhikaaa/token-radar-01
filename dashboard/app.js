@@ -45,7 +45,7 @@ function renderStats() {
 function renderModel() {
   const m = R.model;
   const cats = m.categories
-    .map((c) => `<tr><td>${esc(c.category)}</td><td>${c.live}</td><td>${c.median_ratio.toFixed(3)}</td><td>${c.used_multiple.toFixed(3)}</td></tr>`)
+    .map((c) => `<tr><td>${esc(c.category)}</td><td>${c.live}</td><td>${c.median_ratio.toFixed(3)}</td><td>${c.used_multiple.toFixed(3)}</td><td>${c.used_low.toFixed(3)} – ${c.used_high.toFixed(3)}</td></tr>`)
     .join('');
   $('model-strip').innerHTML =
     `<span><b>How a value is implied:</b></span>` +
@@ -55,7 +55,7 @@ function renderModel() {
     `Momentum prices the 7-day TVL change (clamped); seasoning prices the years run with no token. ` +
     `A wrapped, staked, bridged or exchange product holds other people's assets, so only ` +
     `<b>${Math.round(m.custody_share * 100)}%</b> of its TVL is addressable — a launch token could capture fees, not the float.</span>` +
-    `<details><summary>Category multiples</summary><table><thead><tr><th>Category</th><th>Traded</th><th>Median mcap/TVL</th><th>Used</th></tr></thead><tbody>${cats}</tbody></table></details>`;
+    `<details><summary>Category multiples</summary><table><thead><tr><th>Category</th><th>Traded</th><th>Median mcap/TVL</th><th>Used</th><th>Range used (Q1–Q3)</th></tr></thead><tbody>${cats}</tbody></table></details>`;
   renderValidation();
 }
 
@@ -69,6 +69,16 @@ function renderValidation() {
   const c = v.pooled_category, f = v.pooled_field_only;
   const folds = v.folds
     .map((x) => `<tr><td>Fold ${x.fold}</td><td>${x.held_out}</td><td>${x.category.typical_miss.toFixed(2)}×</td><td>${x.field_only.typical_miss.toFixed(2)}×</td><td>${x.category.within_3x_pct.toFixed(1)}%</td><td>${x.field_only.within_3x_pct.toFixed(1)}%</td></tr>`)
+    .join('');
+  const trialRow = (name, note, s, bold) =>
+    `<tr><td>${bold ? `<b>${esc(name)}</b>` : esc(name)}<span class="trial-note">${esc(note)}</span></td>${scoreCells(s)}</tr>`;
+  const trials =
+    trialRow('Category medians, shrinkage weight 6 — the board’s estimator', 'the multiples the board prices with', c, true) +
+    trialRow('One field-wide multiple', 'no categories at all', f, false) +
+    v.alternatives.map((a) => trialRow(a.name, a.note, a.score, false)).join('') +
+    trialRow('Board’s multiples with the momentum factor applied', 'the ablation below', v.momentum_ablation, false);
+  const catRows = v.by_category
+    .map((x) => `<tr><td>${esc(x.category)}</td><td>${x.score.n}</td>${scoreCells(x.score)}</tr>`)
     .join('');
   $('validation-view').innerHTML = `
     <h2>Does the model price tokens it has never seen?</h2>
@@ -96,6 +106,30 @@ function renderValidation() {
         <tr><td>Category multiples</td>${scoreCells(c)}</tr>
         <tr><td>One field multiple</td>${scoreCells(f)}</tr>
       </tbody></table>
+    </details>
+    <details><summary>Estimator trials — what else was tried on the same folds</summary>
+      <p class="val-lede">The board's estimator was not picked by taste. On every build the same five folds also trial
+      rival ways of turning traded ratios into a multiple — other centres, other shrinkage weights — and the table
+      below reports them all, winners and losers alike. On this snapshot none beats the board's plain category
+      medians on the typical miss: the geometric means centre better (median predicted / actual nearer 1) but scatter
+      wider, the trimmed means drift high, and weighting the median by TVL lets a few giants set the yardstick and
+      prices worst of all. The last row ablates the one factor the multiples holdout cannot see: pricing the same
+      held-out tokens again with the board's momentum factor applied moves the typical miss from
+      ${c.typical_miss.toFixed(2)}× to ${v.momentum_ablation.typical_miss.toFixed(2)}× — no gain on tokens that already
+      trade, whose prices already carry their trend. Momentum stays in the board's model for the reason stated in the
+      formula — a launch prices the trend as well as the level — and its measured effect, not an assumed one, is
+      printed here.</p>
+      <table class="val-table"><thead><tr><th>Estimator</th><th>Typical miss</th><th>Within 2×</th><th>Within 3×</th><th>Median predicted / actual</th></tr></thead>
+      <tbody>${trials}</tbody></table>
+    </details>
+    <details><summary>Category by category — where the yardstick is firm and where it is thin</summary>
+      <p class="val-lede">The pooled record hides wide differences between categories. Grouping the same held-out
+      predictions by the protocol's own category (only categories with at least two held-out members are shown)
+      says which multiples a reader should lean on and which are little better than a guess: a category whose
+      traded members price all over the field cannot price its pre-token members tightly either, and its rows'
+      implied ranges — set from that same traded spread — are honestly wide to match.</p>
+      <table class="val-table"><thead><tr><th>Category</th><th>Held out</th><th>Typical miss</th><th>Within 2×</th><th>Within 3×</th><th>Median predicted / actual</th></tr></thead>
+      <tbody>${catRows}</tbody></table>
     </details>`;
 }
 
@@ -162,6 +196,30 @@ function fillFilters() {
 
 /* ---------- the detail view ---------- */
 function renderDetail(r) {
+  // The derivation as a waterfall: the running dollar value after each of the model's steps.
+  const afterMultiple = r.addressable_tvl_usd * r.base_multiple;
+  const afterMomentum = afterMultiple * r.momentum_factor;
+  const fallRow = (label, v) => `<div><span>${label}</span><b>${money(v)}</b></div>`;
+  const falls =
+    fallRow('TVL as recorded', r.tvl_usd) +
+    (r.custody ? fallRow(`× ${Math.round(R.model.custody_share * 100)}% addressable share (custody)`, r.addressable_tvl_usd) : '') +
+    fallRow(`× category multiple ${r.base_multiple.toFixed(3)}`, afterMultiple) +
+    fallRow(`× momentum ${r.momentum_factor.toFixed(3)}${r.change_7d === null ? ' (7d change unreported)' : ` (7d ${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%)`}`, afterMomentum) +
+    fallRow(`× seasoning ${r.seasoning_factor.toFixed(3)} (tracked ${ageText(r.age_days)})`, afterMomentum * r.seasoning_factor) +
+    `<div class="total"><span>= implied value</span><b>${money(r.implied_value_usd)}</b></div>`;
+  // Sensitivity: the same arithmetic rerun with one input changed, the rest untouched.
+  const sensRow = (label, v) => `<tr><td>${label}</td><td class="num">${money(v)}</td></tr>`;
+  const sens =
+    sensRow('As priced', r.implied_value_usd) +
+    sensRow('Momentum set to 1 — no trend priced', Math.round(r.implied_value_usd / r.momentum_factor)) +
+    sensRow('Seasoning set to 1 — no track record priced', Math.round(r.implied_value_usd / r.seasoning_factor)) +
+    sensRow(`At the field median multiple (${R.model.global_median_ratio.toFixed(3)}) instead of its category's`, Math.round((r.implied_value_usd / r.base_multiple) * R.model.global_median_ratio)) +
+    sensRow('At its category’s 25th-percentile multiple', r.value_low_usd) +
+    sensRow('At its category’s 75th-percentile multiple', r.value_high_usd) +
+    (r.custody
+      ? sensRow(`Custody share doubled to ${Math.round(R.model.custody_share * 200)}% (before the value cap)`, Math.round(r.implied_value_usd * 2)) +
+        sensRow(`Custody share halved to ${Math.round(R.model.custody_share * 50)}%`, Math.round(r.implied_value_usd / 2))
+      : '');
   const comps = r.comparables.length
     ? `<table class="mini"><thead><tr><th>Traded comparable</th><th class="num">Mcap</th><th class="num">TVL</th><th class="num">Mcap/TVL</th></tr></thead><tbody>` +
       r.comparables
@@ -188,14 +246,13 @@ function renderDetail(r) {
         actually price, stated on the row instead of hidden behind the point value.</p></div>
       <div class="card"><h3>Total value locked</h3><div class="big">${money(r.tvl_usd)}</div>
         <p>7-day change ${r.change_7d === null ? 'unreported' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`} · tracked by DefiLlama since ${esc(r.listed_at ?? 'an unrecorded date')} (${ageText(r.age_days)}).</p></div>
-      <div class="card"><h3>The model's arithmetic</h3>
-        <div class="arith">
-          addressable TVL <b>${money(r.addressable_tvl_usd)}</b><br>
-          × category multiple <b>${r.base_multiple.toFixed(3)}×</b><br>
-          × momentum <b>${r.momentum_factor.toFixed(3)}</b> · × seasoning <b>${r.seasoning_factor.toFixed(3)}</b><br>
-          = <span class="res">${money(r.implied_value_usd)}</span>
-        </div></div>
+      <div class="card"><h3>The model's arithmetic, step by step</h3>
+        <div class="falls">${falls}</div>
+        <p>Each step priced in turn, so the value can be traced back to the recorded TVL. Steps are shown rounded; the program itself rounds once, at the end.</p></div>
     </div>
+    <div class="card sens-card"><h3>Sensitivity — which assumption the value hangs on</h3>
+      <table class="mini"><tbody>${sens}</tbody></table>
+      <p>One input changed at a time, the rest of the arithmetic untouched. The two percentile rows are exact — they are the traded-spread range stated above; the factor rows divide the priced value back by the factor as recorded on the row.</p></div>
     ${custodyNote}
     <div class="cols">
       <div class="card"><h3>Why this multiple — traded comparables in ${esc(r.category ?? 'its category')}</h3>${comps}

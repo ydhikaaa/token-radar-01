@@ -53,6 +53,33 @@ universe the same way.
   with a typical miss of 4.20× (36.7% within 3×, median prediction 0.88× the recorded cap),
   against 5.29× for a single field-wide multiple (36.7% within 3×, median 0.73×) — the
   categories earn their keep, and the fold-by-fold table is on the page for anyone to check.
+- **Estimator trials.** The same folds trial five rival estimators on every build —
+  category medians with gentler (3) or stronger (12) shrinkage, geometric means, 15%
+  trimmed means, and TVL-weighted medians — and the dashboard reports them all. None beats
+  the shipped estimator's 4.20× typical miss on this snapshot (gentler shrinkage 4.71×,
+  stronger 4.69×, trimmed means 4.54× with a median prediction of 1.87× the actual cap,
+  geometric means 5.56×, TVL-weighted medians 6.27×), so the board's centre and weight are
+  a measured result, not a preference. A train-fold calibration of the predictions was
+  also trialled offline: it moved the typical miss only to 4.17× while thinning the
+  within-3× share, and was not adopted.
+- **Per-category reliability.** The held-out predictions are also pooled by category, so
+  the page states which yardsticks are firm and which are thin: on this snapshot RWA
+  prices best (typical miss 2.32×, 66.7% within 3×) and Lending worst (7.19×), with
+  Liquid Staking systematically overpriced out of sample (median prediction 2.48× the
+  recorded cap). A category that prices its traded members loosely prices its pre-token
+  members loosely too — its rows' implied ranges are wide for the same reason.
+- **Momentum ablation.** The multiples holdout prices levels, not trends, so the momentum
+  factor is ablated separately on the same folds: repricing the held-out tokens with
+  momentum applied moves the typical miss from 4.20× to 4.30× — no gain on tokens that
+  already trade, whose prices already carry their trend. Momentum stays in the model for
+  the stated reason (a launch prices the trend as well as the level), with its measured
+  effect printed rather than assumed.
+- **Detail-view drill-down.** Each protocol's page shows the derivation as a waterfall —
+  the running dollar value after the custody haircut, the multiple, momentum and
+  seasoning — and a sensitivity table that reruns the arithmetic with one input changed
+  at a time (momentum or seasoning set to 1, the field median in place of the category
+  multiple, the category's quartile multiples, the custody share doubled or halved), so a
+  reader can see exactly which assumption a value hangs on.
 
 ## Farm plans
 

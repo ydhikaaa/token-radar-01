@@ -20,7 +20,9 @@
 // sample: the traded protocols are dealt into five folds, each fold is priced by a refit on
 // the other four, and the dashboard reports how far those held-out prices landed from the
 // market caps the snapshot records — for the category multiples and for one field-wide
-// multiple alike, so the reader can see what the categories earn.
+// multiple alike, so the reader can see what the categories earn. The same folds pool the
+// board estimator's record per category, trial five rival estimators against it, and ablate
+// the momentum factor, so the model's choices are shown as measurements, not preferences.
 
 export interface Protocol {
   slug: string;
@@ -89,6 +91,19 @@ export interface ValidationFold {
   field_only: ValidationScore;
 }
 
+/** One category's held-out record under the board's estimator, pooled across the folds. */
+export interface ValidationCategory {
+  category: string;
+  score: ValidationScore;
+}
+
+/** One rival estimator trialled on the same folds, so the board's choice is a result, not a taste. */
+export interface ValidationAlternative {
+  name: string;
+  note: string;
+  score: ValidationScore;
+}
+
 /**
  * The out-of-sample check, run on every build from the snapshot itself. The traded protocols
  * are split into five folds by slug order; each fold in turn is priced by multiples fitted on
@@ -96,11 +111,22 @@ export interface ValidationFold {
  * estimators are scored: the board's category multiples, and one field-wide multiple for
  * everything. Protocols whose recorded market cap is $0 or less cannot be scored on a ratio
  * scale; they are counted in `excluded` and still inform the board's medians.
+ *
+ * Three further readings ride on the same folds. The board estimator's held-out predictions
+ * are pooled per category, so a reader can see which categories' yardsticks are firm and
+ * which are thin. Rival estimators — other centres, other shrinkage weights — are trialled
+ * on identical folds and reported whether they win or lose. And the board's momentum factor,
+ * which the multiples holdout cannot see (it prices levels, not trends), is ablated: the
+ * same held-out protocols priced again with momentum applied, so its effect on traded
+ * tokens is measured and stated rather than assumed.
  */
 export interface Validation {
   folds: ValidationFold[];
   pooled_category: ValidationScore;
   pooled_field_only: ValidationScore;
+  by_category: ValidationCategory[];
+  alternatives: ValidationAlternative[];
+  momentum_ablation: ValidationScore;
   scored: number;
   excluded: number;
   traded: number;
@@ -120,7 +146,7 @@ export interface Radar {
     shrink_weight: number;
     custody_share: number;
     value_cap_usd: number;
-    categories: { category: string; live: number; median_ratio: number; used_multiple: number }[];
+    categories: { category: string; live: number; median_ratio: number; used_multiple: number; used_low: number; used_high: number }[];
   };
 }
 
@@ -301,11 +327,113 @@ function scorePredictions(pairs: { predicted: number; actual: number }[]): Valid
   };
 }
 
+type VariantKind = 'geomean' | 'trimmed' | 'tvlmedian';
+
+/**
+ * The centre of one category's traded ratios under a rival estimator: a geometric mean
+ * (the centre on the log scale the scoring uses), a 15% trimmed mean, or a TVL-weighted
+ * median. Ratios of $0 or less carry no log, so the geometric mean reads the positive ones.
+ */
+function variantCentre(samples: { ratio: number; tvl: number }[], kind: VariantKind): number {
+  if (kind === 'geomean') {
+    const pos = samples.filter((x) => x.ratio > 0);
+    if (pos.length === 0) return 0;
+    return Math.exp(pos.reduce((a, x) => a + Math.log(x.ratio), 0) / pos.length);
+  }
+  if (kind === 'trimmed') {
+    const sorted = samples.map((x) => x.ratio).sort((a, b) => a - b);
+    const cut = Math.floor(sorted.length * 0.15);
+    const core = sorted.slice(cut, sorted.length - cut);
+    const use = core.length > 0 ? core : sorted;
+    return use.reduce((a, x) => a + x, 0) / use.length;
+  }
+  const sorted = [...samples].sort((a, b) => a.ratio - b.ratio);
+  const total = sorted.reduce((a, x) => a + x.tvl, 0);
+  let acc = 0;
+  for (const x of sorted) {
+    acc += x.tvl;
+    if (acc >= total / 2) return x.ratio;
+  }
+  return sorted[sorted.length - 1]!.ratio;
+}
+
+/**
+ * Fit one rival estimator on a training list: per-category centres shrunk toward the
+ * field's centre of the same kind. The geometric mean shrinks on the log scale with the
+ * count of positive ratios; the others shrink arithmetically with the group's size.
+ * A median rival is the board's own fit with a different weight, so it reuses fitMultiples'
+ * arithmetic through a re-weighted shrink of the same medians.
+ */
+function fitVariant(
+  live: Protocol[],
+  kind: VariantKind | 'median',
+  weight: number,
+): { multiple: (category: string | null) => number } {
+  if (kind === 'median') {
+    const fit = fitMultiples(live);
+    return {
+      multiple: (category) => {
+        const hit = fit.byCategory.get(category ?? '(uncategorised)');
+        if (hit === undefined) return clamp(fit.globalMedian, MULTIPLE_FLOOR, MULTIPLE_CAP);
+        return clamp((hit.live * hit.medianRatio + weight * fit.globalMedian) / (hit.live + weight), MULTIPLE_FLOOR, MULTIPLE_CAP);
+      },
+    };
+  }
+  const samples = live.map((p) => ({ ratio: p.mcap_usd! / p.tvl_usd, tvl: p.tvl_usd }));
+  const field = variantCentre(samples, kind);
+  const groups = new Map<string, { ratio: number; tvl: number }[]>();
+  for (const p of live) {
+    const key = p.category ?? '(uncategorised)';
+    const arr = groups.get(key) ?? [];
+    arr.push({ ratio: p.mcap_usd! / p.tvl_usd, tvl: p.tvl_usd });
+    groups.set(key, arr);
+  }
+  const table = new Map<string, number>();
+  for (const [key, arr] of groups) {
+    const centre = variantCentre(arr, kind);
+    const n = kind === 'geomean' ? arr.filter((x) => x.ratio > 0).length : arr.length;
+    const used =
+      kind === 'geomean' && centre > 0 && field > 0
+        ? Math.exp((n * Math.log(centre) + weight * Math.log(field)) / (n + weight))
+        : (n * centre + weight * field) / (n + weight);
+    table.set(key, clamp(used, MULTIPLE_FLOOR, MULTIPLE_CAP));
+  }
+  const fieldUsed = clamp(field, MULTIPLE_FLOOR, MULTIPLE_CAP);
+  return { multiple: (category) => table.get(category ?? '(uncategorised)') ?? fieldUsed };
+}
+
+/** The rival estimators the validation trials, each with the claim it makes for itself. */
+const VARIANTS: { name: string; note: string; kind: VariantKind | 'median'; weight: number }[] = [
+  { name: 'Category medians, gentler shrinkage', note: 'weight 3 instead of 6: thin categories speak louder', kind: 'median', weight: 3 },
+  { name: 'Category medians, stronger shrinkage', note: 'weight 12 instead of 6: thin categories borrow more of the field', kind: 'median', weight: 12 },
+  { name: 'Category geometric means', note: 'the centre on the log scale the scoring uses, shrunk in log space, weight 6', kind: 'geomean', weight: 6 },
+  { name: 'Category trimmed means', note: 'the middle 70% of each category averaged, shrunk toward the field trimmed mean, weight 6', kind: 'trimmed', weight: 6 },
+  { name: 'Category TVL-weighted medians', note: 'the median weighted by TVL, so the largest traded members set the yardstick, weight 6', kind: 'tvlmedian', weight: 6 },
+];
+
+/** Trial every rival estimator on the same folds the board's estimator is scored on. */
+function validateAlternatives(snapshot: Snapshot): ValidationAlternative[] {
+  const traded = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0);
+  const scoreable = traded.filter((p) => p.mcap_usd! > 0).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  return VARIANTS.map((v) => {
+    const pairs: { predicted: number; actual: number }[] = [];
+    for (let fold = 0; fold < VALIDATION_FOLDS; fold++) {
+      const heldOut = scoreable.filter((_, i) => i % VALIDATION_FOLDS === fold);
+      const heldSlugs = new Set(heldOut.map((p) => p.slug));
+      const fit = fitVariant(traded.filter((p) => !heldSlugs.has(p.slug)), v.kind, v.weight);
+      for (const p of heldOut) pairs.push({ predicted: p.tvl_usd * fit.multiple(p.category), actual: p.mcap_usd! });
+    }
+    return { name: v.name, note: v.note, score: scorePredictions(pairs) };
+  });
+}
+
 /**
  * The out-of-sample check the dashboard reports. The scoreable traded protocols (a recorded
  * market cap above $0) are ordered by slug and dealt into five folds; each fold is priced by
  * a fit on the remaining traded protocols — the board's own fit rule, run on the training
  * part only — once with category multiples and once with the single field-wide multiple.
+ * The same pass also tags each held-out prediction with its category (for the per-category
+ * pooling) and reprices it with the momentum factor applied (for the ablation).
  */
 export function validateModel(snapshot: Snapshot): Validation {
   const traded = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0);
@@ -313,6 +441,8 @@ export function validateModel(snapshot: Snapshot): Validation {
   const folds: ValidationFold[] = [];
   const pooledCategory: { predicted: number; actual: number }[] = [];
   const pooledField: { predicted: number; actual: number }[] = [];
+  const tagged: { category: string; predicted: number; actual: number }[] = [];
+  const momentumPairs: { predicted: number; actual: number }[] = [];
   for (let fold = 0; fold < VALIDATION_FOLDS; fold++) {
     const heldOut = scoreable.filter((_, i) => i % VALIDATION_FOLDS === fold);
     const heldSlugs = new Set(heldOut.map((p) => p.slug));
@@ -321,17 +451,33 @@ export function validateModel(snapshot: Snapshot): Validation {
     const fieldOnly: { predicted: number; actual: number }[] = [];
     for (const p of heldOut) {
       const { multiple } = multipleFor(p.category, fit);
-      byCategory.push({ predicted: p.tvl_usd * multiple, actual: p.mcap_usd! });
+      const predicted = p.tvl_usd * multiple;
+      byCategory.push({ predicted, actual: p.mcap_usd! });
       fieldOnly.push({ predicted: p.tvl_usd * clamp(fit.globalMedian, MULTIPLE_FLOOR, MULTIPLE_CAP), actual: p.mcap_usd! });
+      tagged.push({ category: p.category ?? '(uncategorised)', predicted, actual: p.mcap_usd! });
+      momentumPairs.push({ predicted: predicted * momentumFactor(p.change_7d), actual: p.mcap_usd! });
     }
     folds.push({ fold: fold + 1, held_out: heldOut.length, category: scorePredictions(byCategory), field_only: scorePredictions(fieldOnly) });
     pooledCategory.push(...byCategory);
     pooledField.push(...fieldOnly);
   }
+  const perCategory = new Map<string, { predicted: number; actual: number }[]>();
+  for (const t of tagged) {
+    const arr = perCategory.get(t.category) ?? [];
+    arr.push({ predicted: t.predicted, actual: t.actual });
+    perCategory.set(t.category, arr);
+  }
+  const byCategoryPooled: ValidationCategory[] = [...perCategory.entries()]
+    .filter(([, pairs]) => pairs.length >= 2)
+    .map(([category, pairs]) => ({ category, score: scorePredictions(pairs) }))
+    .sort((a, b) => b.score.n - a.score.n || (a.category < b.category ? -1 : 1));
   return {
     folds,
     pooled_category: scorePredictions(pooledCategory),
     pooled_field_only: scorePredictions(pooledField),
+    by_category: byCategoryPooled,
+    alternatives: validateAlternatives(snapshot),
+    momentum_ablation: scorePredictions(momentumPairs),
     scored: scoreable.length,
     excluded: traded.length - scoreable.length,
     traded: traded.length,
@@ -553,7 +699,17 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   });
 
   const categories = [...table.byCategory.entries()]
-    .map(([category, v]) => ({ category, live: v.live, median_ratio: Math.round(v.medianRatio * 1000) / 1000, used_multiple: Math.round(v.used * 1000) / 1000 }))
+    .map(([category, v]) => {
+      const sp = spreads.byCategory.get(category) ?? spreads.field;
+      return {
+        category,
+        live: v.live,
+        median_ratio: Math.round(v.medianRatio * 1000) / 1000,
+        used_multiple: Math.round(v.used * 1000) / 1000,
+        used_low: Math.round(sp.low * 1000) / 1000,
+        used_high: Math.round(sp.high * 1000) / 1000,
+      };
+    })
     .sort((a, b) => b.live - a.live || (a.category < b.category ? -1 : 1));
 
   const radar: Radar = {
