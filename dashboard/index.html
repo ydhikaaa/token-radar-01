@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true"></div>
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="tagline">Every protocol that records no token yet, ranked by what its token would be worth if its record stayed as it is — and how to farm it before it launches.</p>
+    </div>
+  </div>
+  <div class="stats" id="stats" aria-label="Snapshot summary"></div>
+</header>
+
+<section class="model-strip" id="model-strip" aria-label="How implied value is computed"></section>
+
+<main>
+  <section id="board-view">
+    <div class="controls" role="search">
+      <label class="ctl grow">Search
+        <input id="q" type="search" placeholder="Protocol, category or slug…" autocomplete="off">
+      </label>
+      <label class="ctl">Category
+        <select id="f-category"><option value="">All categories</option></select>
+      </label>
+      <label class="ctl">Chain
+        <select id="f-chain"><option value="">All chains</option></select>
+      </label>
+      <label class="ctl check">
+        <input id="f-watch" type="checkbox"> Watchlist only
+      </label>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="board">
+        <thead>
+          <tr>
+            <th data-sort="rank" class="num">Rank</th>
+            <th data-sort="name">Protocol</th>
+            <th>Chains</th>
+            <th data-sort="tvl" class="num">TVL</th>
+            <th data-sort="change" class="num">7d %</th>
+            <th data-sort="age" class="num">Age</th>
+            <th data-sort="multiple" class="num">Multiple</th>
+            <th data-sort="implied" class="num">Implied value</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Click a row for the protocol's detail view: the model's arithmetic, its traded comparables and its farm plan. Click a column heading to sort.</p>
+  </section>
+
+  <section id="detail-view" hidden></section>
+</main>
+
+<footer>
+  <p>Implied value is this radar's own claim: what a token would be worth if the protocol's record stayed exactly as the snapshot holds it. It is not a prediction that any protocol will issue a token, or when. Data: the sealed DefiLlama snapshot named above; the board is rebuilt from it by the radar's program on every run.</p>
+</footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
