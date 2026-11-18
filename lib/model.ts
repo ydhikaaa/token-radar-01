@@ -21,8 +21,12 @@
 // the other four, and the dashboard reports how far those held-out prices landed from the
 // market caps the snapshot records — for the category multiples and for one field-wide
 // multiple alike, so the reader can see what the categories earn. The same folds pool the
-// board estimator's record per category, trial five rival estimators against it, and ablate
-// the momentum factor, so the model's choices are shown as measurements, not preferences.
+// board estimator's record per category, trial five rival estimators against it, ablate
+// the momentum factor and trial a train-fold calibration of the levels, so the model's
+// choices are shown as measurements, not preferences. Each row is then graded on that
+// record — how firmly its own category's yardstick priced the tokens it was tested on,
+// how many traded protocols stand behind its multiple, and how wide its spread runs —
+// so a reader can tell a measured number from a hopeful one before acting on either.
 
 export interface Protocol {
   slug: string;
@@ -53,6 +57,23 @@ export interface BoardRow {
   farm_steps: string[];
 }
 
+/**
+ * How much evidence stands behind one row's number, graded from the validation's own
+ * record: the held-out typical miss of the row's category (the pooled record when the
+ * holdout could not score the category), how many traded protocols stand behind its
+ * multiple, and how wide its category's traded spread runs. The points rule is stated
+ * on the dashboard; the grade is a reading of measurements, never a second valuation.
+ */
+export interface Confidence {
+  grade: 'A' | 'B' | 'C' | 'D';
+  points: number;
+  miss: number; // the typical miss behind the grade: the category's, or the pooled one
+  miss_measured: boolean; // false when the category itself went unscored in the holdout
+  held_out_n: number; // held-out members of the category that were scored (0 when unmeasured)
+  spread: number; // the row's traded-spread width, high over low before the value cap bites
+  overshoot: number | null; // the category's held-out median predicted/actual when it runs at 1.5 or over
+}
+
 /** One board row plus everything the dashboard shows about it. */
 export interface RadarRow extends BoardRow {
   category: string | null;
@@ -71,6 +92,7 @@ export interface RadarRow extends BoardRow {
   addressable_tvl_usd: number;
   value_low_usd: number;
   value_high_usd: number;
+  confidence: Confidence;
   comparables: { name: string; symbol: string | null; mcap_usd: number; tvl_usd: number; ratio: number }[];
 }
 
@@ -112,13 +134,16 @@ export interface ValidationAlternative {
  * everything. Protocols whose recorded market cap is $0 or less cannot be scored on a ratio
  * scale; they are counted in `excluded` and still inform the board's medians.
  *
- * Three further readings ride on the same folds. The board estimator's held-out predictions
+ * Four further readings ride on the same folds. The board estimator's held-out predictions
  * are pooled per category, so a reader can see which categories' yardsticks are firm and
  * which are thin. Rival estimators — other centres, other shrinkage weights — are trialled
- * on identical folds and reported whether they win or lose. And the board's momentum factor,
+ * on identical folds and reported whether they win or lose. The board's momentum factor,
  * which the multiples holdout cannot see (it prices levels, not trends), is ablated: the
  * same held-out protocols priced again with momentum applied, so its effect on traded
- * tokens is measured and stated rather than assumed.
+ * tokens is measured and stated rather than assumed. And a train-fold calibration is
+ * trialled: each fold's predictions rescaled by the median prediction error of the other
+ * four folds, the honest way to ask whether the board's levels run systematically high
+ * or low — reported with its score whether it is adopted or not.
  */
 export interface Validation {
   folds: ValidationFold[];
@@ -127,6 +152,7 @@ export interface Validation {
   by_category: ValidationCategory[];
   alternatives: ValidationAlternative[];
   momentum_ablation: ValidationScore;
+  calibration: ValidationScore;
   scored: number;
   excluded: number;
   traded: number;
@@ -146,6 +172,7 @@ export interface Radar {
     shrink_weight: number;
     custody_share: number;
     value_cap_usd: number;
+    multiple_cap: number;
     categories: { category: string; live: number; median_ratio: number; used_multiple: number; used_low: number; used_high: number }[];
   };
 }
@@ -443,6 +470,7 @@ export function validateModel(snapshot: Snapshot): Validation {
   const pooledField: { predicted: number; actual: number }[] = [];
   const tagged: { category: string; predicted: number; actual: number }[] = [];
   const momentumPairs: { predicted: number; actual: number }[] = [];
+  const foldPairs: { predicted: number; actual: number }[][] = [];
   for (let fold = 0; fold < VALIDATION_FOLDS; fold++) {
     const heldOut = scoreable.filter((_, i) => i % VALIDATION_FOLDS === fold);
     const heldSlugs = new Set(heldOut.map((p) => p.slug));
@@ -460,6 +488,16 @@ export function validateModel(snapshot: Snapshot): Validation {
     folds.push({ fold: fold + 1, held_out: heldOut.length, category: scorePredictions(byCategory), field_only: scorePredictions(fieldOnly) });
     pooledCategory.push(...byCategory);
     pooledField.push(...fieldOnly);
+    foldPairs.push(byCategory);
+  }
+  // The calibration trial: rescale each fold's predictions by the median actual/predicted
+  // of the other four folds — a level correction fitted only on training folds, then scored
+  // on the held-out fold like every other number here.
+  const calibrated: { predicted: number; actual: number }[] = [];
+  for (let fold = 0; fold < VALIDATION_FOLDS; fold++) {
+    const train = foldPairs.filter((_, i) => i !== fold).flat();
+    const factor = median(train.map((x) => x.actual / x.predicted).sort((a, b) => a - b));
+    for (const x of foldPairs[fold]!) calibrated.push({ predicted: x.predicted * factor, actual: x.actual });
   }
   const perCategory = new Map<string, { predicted: number; actual: number }[]>();
   for (const t of tagged) {
@@ -478,6 +516,7 @@ export function validateModel(snapshot: Snapshot): Validation {
     by_category: byCategoryPooled,
     alternatives: validateAlternatives(snapshot),
     momentum_ablation: scorePredictions(momentumPairs),
+    calibration: scorePredictions(calibrated),
     scored: scoreable.length,
     excluded: traded.length - scoreable.length,
     traded: traded.length,
@@ -630,6 +669,44 @@ export function farmSteps(p: Protocol, implied: number): string[] {
   return steps;
 }
 
+/**
+ * Grade the evidence behind one row from the validation's record, by a points rule the
+ * dashboard states in full: the held-out typical miss of the row's category (at most 2.75×
+ * earns 2, at most 4× earns 1, at most 6× earns 0, worse loses 2; a category the holdout
+ * could not score is read on the pooled record and marked unmeasured), the traded members
+ * behind its multiple (10 or more earns 1, 1 to 3 loses 1, none loses 2), and the width of
+ * its traded spread (at most 8× earns 1, over 30× loses 1). Three points or more is an A
+ * (firm), one or two a B (fair), minus one or zero a C (thin), below that a D (speculative).
+ * A category whose held-out predictions ran at a median of 1.5× the recorded caps or more
+ * is flagged as overshooting, whatever the grade.
+ */
+function confidenceFor(
+  category: string | null,
+  categoryLive: number,
+  valueLow: number,
+  valueHigh: number,
+  validation: Validation,
+): Confidence {
+  const key = category ?? '(uncategorised)';
+  const measured = validation.by_category.find((x) => x.category === key);
+  const miss = measured ? measured.score.typical_miss : validation.pooled_category.typical_miss;
+  let points = 0;
+  points += miss <= 2.75 ? 2 : miss <= 4 ? 1 : miss <= 6 ? 0 : -2;
+  points += categoryLive >= 10 ? 1 : categoryLive >= 4 ? 0 : categoryLive >= 1 ? -1 : -2;
+  const spread = valueLow > 0 ? Math.round((valueHigh / valueLow) * 100) / 100 : 0;
+  points += spread <= 8 ? 1 : spread <= 30 ? 0 : -1;
+  const grade = points >= 3 ? 'A' : points >= 1 ? 'B' : points >= -1 ? 'C' : 'D';
+  return {
+    grade,
+    points,
+    miss,
+    miss_measured: measured !== undefined,
+    held_out_n: measured ? measured.score.n : 0,
+    spread,
+    overshoot: measured && measured.score.median_ratio >= 1.5 ? measured.score.median_ratio : null,
+  };
+}
+
 /** Price every pre-token protocol in the snapshot and rank the board by implied value. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Radar } {
   const table = categoryMultiples(snapshot);
@@ -690,6 +767,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       addressable_tvl_usd: addressable,
       value_low_usd: valueLow,
       value_high_usd: valueHigh,
+      confidence: confidenceFor(p.category, live, valueLow, valueHigh, validation),
       comparables: comps,
     });
   }
@@ -726,6 +804,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       shrink_weight: SHRINK_WEIGHT,
       custody_share: CUSTODY_SHARE,
       value_cap_usd: VALUE_CAP,
+      multiple_cap: MULTIPLE_CAP,
       categories,
     },
   };

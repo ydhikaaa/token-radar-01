@@ -20,6 +20,8 @@
 
 <section class="model-strip" id="model-strip" aria-label="How implied value is computed"></section>
 
+<section class="findings" id="findings" aria-label="What the model's own record says"></section>
+
 <main>
   <section id="board-view">
     <div class="controls" role="search">
@@ -36,6 +38,10 @@
         <input id="f-watch" type="checkbox"> Watchlist only
       </label>
       <span class="count" id="count"></span>
+      <span class="downloads">
+        <button type="button" id="dl-csv" class="dl">Download CSV</button>
+        <button type="button" id="dl-json" class="dl">Download JSON</button>
+      </span>
     </div>
     <div class="table-wrap">
       <table id="board">
@@ -48,6 +54,7 @@
             <th data-sort="change" class="num">7d %</th>
             <th data-sort="age" class="num">Age</th>
             <th data-sort="multiple" class="num">Multiple</th>
+            <th data-sort="grade">Grade</th>
             <th data-sort="implied" class="num">Implied value</th>
             <th class="num">Implied range</th>
           </tr>
@@ -55,7 +62,7 @@
         <tbody id="rows"></tbody>
       </table>
     </div>
-    <p class="hint">Click a row for the protocol's detail view: the model's arithmetic step by step, a sensitivity table, its traded comparables and its farm plan. Click a column heading to sort. The implied range prices the row at its category's 25th–75th percentile traded multiples.</p>
+    <p class="hint">Click a row for the protocol's detail view: the model's arithmetic step by step, a sensitivity table, what would change its rank, its traded comparables and its farm plan. Click a column heading to sort. The implied range prices the row at its category's 25th–75th percentile traded multiples. The grade reads the evidence behind the row's own number off the out-of-sample record — A firm, B fair, C thin, D speculative; the detail view shows the evidence and the rule. The download buttons export the rows currently shown, filters and all.</p>
   </section>
 
   <section id="validation-view" aria-label="Out-of-sample validation of the valuation model"></section>

@@ -29,6 +29,47 @@ function ageText(days) {
   return `${(days / 365.25).toFixed(1)} yrs`;
 }
 
+const GRADE_WORD = { A: 'Firm', B: 'Fair', C: 'Thin', D: 'Speculative' };
+function gradeBadge(r) {
+  const c = r.confidence;
+  const flag = c.overshoot ? ' · priced high out of sample' : '';
+  return `<span class="grade g-${c.grade.toLowerCase()}" title="Evidence grade ${c.grade} (${GRADE_WORD[c.grade]}): category held-out miss ${c.miss.toFixed(2)}×, ${r.category_live} traded behind the multiple, spread ${c.spread.toFixed(1)}×${flag}">${c.grade}</span>`;
+}
+
+/* ---------- findings: the model's own record, read back at the reader ---------- */
+function renderFindings() {
+  const v = R.validation;
+  if (!v) { $('findings').innerHTML = ''; return; }
+  const measured = v.by_category.filter((x) => x.score.n >= 3);
+  const firmest = [...measured].sort((a, b) => a.score.typical_miss - b.score.typical_miss)[0];
+  const thinnest = [...measured].sort((a, b) => b.score.typical_miss - a.score.typical_miss)[0];
+  const overRows = rows.filter((r) => r.confidence.overshoot);
+  const overCats = [...new Set(overRows.map((r) => r.category ?? 'Uncategorised'))];
+  const counts = { A: 0, B: 0, C: 0, D: 0 };
+  for (const r of rows) counts[r.confidence.grade]++;
+  const tile = (head, body) => `<div class="finding"><b>${head}</b><span>${body}</span></div>`;
+  const overList = overCats.length > 3
+    ? `${esc(overCats.slice(0, 3).join(', '))} and ${overCats.length - 3} more`
+    : esc(overCats.join(', '));
+  $('findings').innerHTML =
+    tile(
+      `Firmest yardstick: ${esc(firmest.category)}`,
+      `its traded members were priced out of sample at a typical miss of ${firmest.score.typical_miss.toFixed(2)}× (${firmest.score.n} held out) — the firmest multiple the holdout measured`,
+    ) +
+    tile(
+      `Thinnest: ${esc(thinnest.category)}`,
+      `a typical miss of ${thinnest.score.typical_miss.toFixed(2)}× on ${thinnest.score.n} held out — its rows' wide ranges are earned, and their grades say so`,
+    ) +
+    tile(
+      `${overRows.length} rows priced high out of sample`,
+      `${overList}: in the holdout these categories' predictions ran at a median of 1.5× the recorded caps or more; their rows are flagged in the detail view`,
+    ) +
+    tile(
+      `The board grades itself`,
+      `${counts.A} rows firm (A), ${counts.B} fair (B), ${counts.C} thin (C), ${counts.D} speculative (D) — every grade read off the same holdout, by the rule the detail view states`,
+    );
+}
+
 /* ---------- header: snapshot summary and the model, stated on the page ---------- */
 function renderStats() {
   const totalImplied = rows.reduce((a, r) => a + r.implied_value_usd, 0);
@@ -76,7 +117,8 @@ function renderValidation() {
     trialRow('Category medians, shrinkage weight 6 — the board’s estimator', 'the multiples the board prices with', c, true) +
     trialRow('One field-wide multiple', 'no categories at all', f, false) +
     v.alternatives.map((a) => trialRow(a.name, a.note, a.score, false)).join('') +
-    trialRow('Board’s multiples with the momentum factor applied', 'the ablation below', v.momentum_ablation, false);
+    trialRow('Board’s multiples with the momentum factor applied', 'the ablation below', v.momentum_ablation, false) +
+    trialRow('Board’s multiples, levels calibrated on the training folds', 'each fold rescaled by the other folds’ median error', v.calibration, false);
   const catRows = v.by_category
     .map((x) => `<tr><td>${esc(x.category)}</td><td>${x.score.n}</td>${scoreCells(x.score)}</tr>`)
     .join('');
@@ -121,6 +163,32 @@ function renderValidation() {
       printed here.</p>
       <table class="val-table"><thead><tr><th>Estimator</th><th>Typical miss</th><th>Within 2×</th><th>Within 3×</th><th>Median predicted / actual</th></tr></thead>
       <tbody>${trials}</tbody></table>
+      <p class="val-lede">The last row trials a level calibration: each fold's predictions rescaled by the median
+      prediction error of the other four folds, so the correction is fitted without ever seeing the fold it prices.
+      It centres the median prediction (${v.calibration.median_ratio.toFixed(2)}× the recorded cap, against the board's
+      ${c.median_ratio.toFixed(2)}×) but widens the typical miss to ${v.calibration.typical_miss.toFixed(2)}× — the board's
+      error is scatter, not a level a single factor can lift, so no calibration is applied and the multiples stand as fitted.</p>
+    </details>
+    <details><summary>Methodology changelog — what was decided, and on what evidence</summary>
+      <p class="val-lede">Every choice that shapes a number on this board, with the evidence it stands on. A basis of
+      “measured” means the five folds above decided it on this snapshot; “judgement” means the snapshot cannot
+      decide it, and it is marked as judgement wherever it applies rather than dressed as a finding.</p>
+      <table class="val-table"><thead><tr><th>Decision</th><th>Basis</th><th>Evidence</th></tr></thead>
+      <tbody>
+        <tr><td>Category multiples, not one field multiple</td><td>Measured</td><td>typical miss ${c.typical_miss.toFixed(2)}× against ${f.typical_miss.toFixed(2)}×</td></tr>
+        <tr><td>Shrinkage weight 6 toward the field median</td><td>Measured</td><td>weight 3 trials at ${v.alternatives[0].score.typical_miss.toFixed(2)}×, weight 12 at ${v.alternatives[1].score.typical_miss.toFixed(2)}×</td></tr>
+        <tr><td>The median as each category's centre</td><td>Measured</td><td>geometric means ${v.alternatives[2].score.typical_miss.toFixed(2)}×, trimmed means ${v.alternatives[3].score.typical_miss.toFixed(2)}×, TVL-weighted medians ${v.alternatives[4].score.typical_miss.toFixed(2)}×</td></tr>
+        <tr><td>Momentum priced into the board</td><td>Measured, kept on stated grounds</td><td>ablation moves traded tokens ${c.typical_miss.toFixed(2)}× → ${v.momentum_ablation.typical_miss.toFixed(2)}×; a launch prices the trend as well as the level</td></tr>
+        <tr><td>No level calibration of the predictions</td><td>Measured</td><td>calibration trials at ${v.calibration.typical_miss.toFixed(2)}× typical miss against the board's ${c.typical_miss.toFixed(2)}×</td></tr>
+        <tr><td>Custody priced at ${Math.round(R.model.custody_share * 100)}% of TVL</td><td>Judgement</td><td>no traded record separates fee capture from float; stated on every row it touches</td></tr>
+        <tr><td>A confidence grade on every row</td><td>Measured inputs</td><td>read off this same holdout — the category's miss, its traded members, its spread — by the rule stated below</td></tr>
+      </tbody></table>
+      <p class="val-lede">The grading rule, the same for every row: the category’s held-out typical miss earns 2 points
+      at 2.75× or under, 1 at 4×, 0 at 6× and −2 beyond (a category the holdout could not score is read on the pooled
+      record and marked unmeasured on its rows); ten or more traded members behind the multiple earn 1, one to three
+      lose 1, none lose 2; a traded spread of 8× or under earns 1, over 30× loses 1. Three points or more grade A
+      (firm), one or two B (fair), minus one or zero C (thin), below that D (speculative). A category whose held-out
+      predictions ran at a median of 1.5× the recorded caps or more is flagged as pricing high, whatever its grade.</p>
     </details>
     <details><summary>Category by category — where the yardstick is firm and where it is thin</summary>
       <p class="val-lede">The pooled record hides wide differences between categories. Grouping the same held-out
@@ -151,6 +219,7 @@ function visibleRows() {
     : key === 'change' ? (r.change_7d ?? -Infinity)
     : key === 'age' ? (r.age_days ?? -1)
     : key === 'multiple' ? r.base_multiple
+    : key === 'grade' ? r.confidence.points
     : r.implied_value_usd;
   out = [...out].sort((a, b) => {
     const va = val(a), vb = val(b);
@@ -173,6 +242,7 @@ function renderBoard() {
         <td class="num">${pct(r.change_7d)}</td>
         <td class="num">${ageText(r.age_days)}</td>
         <td class="num">${r.base_multiple.toFixed(2)}×</td>
+        <td>${gradeBadge(r)}</td>
         <td class="num imp">${money(r.implied_value_usd)}</td>
         <td class="num range">${money(r.value_low_usd)} – ${money(r.value_high_usd)}</td>
       </tr>`,
@@ -230,6 +300,48 @@ function renderDetail(r) {
   const custodyNote = r.custody
     ? `<p><b>Custody adjustment:</b> ${esc(r.name)} is a wrapped, staked, bridged or exchange product — its TVL is other people's assets in its keeping, so the model prices only ${Math.round(R.model.custody_share * 100)}% of it (${money(r.addressable_tvl_usd)}), the fee-capture share a launch token could plausibly claim.</p>`
     : '';
+  // The evidence behind this row's number, graded off the same holdout the validation reports.
+  const cf = r.confidence;
+  const confCard = `
+      <div class="card conf-card"><h3>Confidence — the evidence</h3>
+        <div class="conf-head"><span class="grade big-grade g-${cf.grade.toLowerCase()}">${cf.grade}</span>
+        <span class="conf-word">${GRADE_WORD[cf.grade]} — ${cf.points} point${cf.points === 1 ? '' : 's'} under the rule stated in the validation section</span></div>
+        <p>${cf.miss_measured
+          ? `Out of sample, ${esc(r.category ?? 'this category')}’s traded members were priced at a typical miss of <b>${cf.miss.toFixed(2)}×</b> (${cf.held_out_n} held out).`
+          : `The holdout scored fewer than two traded members of ${esc(r.category ?? 'this category')}, so this grade reads the pooled record instead: a typical miss of <b>${cf.miss.toFixed(2)}×</b> across all ${R.validation.scored} held-out tokens.`}
+        <b>${r.category_live}</b> traded protocol${r.category_live === 1 ? '' : 's'} stand${r.category_live === 1 ? 's' : ''} behind the multiple, and its traded spread runs <b>${cf.spread.toFixed(1)}×</b> wide.</p>
+        ${cf.overshoot ? `<p class="warn"><b>Priced high out of sample:</b> this category’s held-out predictions ran at a median of <b>${cf.overshoot.toFixed(2)}×</b> the recorded market caps — the model has overpriced its traded members before, and this row inherits that habit.</p>` : ''}</div>`;
+  // What would change this rank: the same arithmetic aimed at the neighbouring rows.
+  const unit = r.addressable_tvl_usd * r.momentum_factor * r.seasoning_factor; // the value at a multiple of 1
+  const share = r.custody ? R.model.custody_share : 1;
+  const shiftRow = (label, v) => `<tr><td>${label}</td><td class="num">${v}</td></tr>`;
+  let shift = '';
+  const above = rows[r.rank - 2];
+  const below = rows[r.rank];
+  if (above) {
+    const needMult = above.implied_value_usd / unit;
+    const needTvl = above.implied_value_usd / (r.base_multiple * r.momentum_factor * r.seasoning_factor) / share;
+    shift += shiftRow(
+      `To pass #${above.rank} ${esc(above.name)} (${money(above.implied_value_usd)})`,
+      needMult > R.model.multiple_cap
+        ? `a multiple of ${needMult.toFixed(2)}× — beyond the model’s ${R.model.multiple_cap.toFixed(1)}× cap, so no re-rating inside the model does it; TVL of ${money(Math.round(needTvl))} at today’s multiple would`
+        : `a multiple of ${needMult.toFixed(2)}× (${(((needMult - r.base_multiple) / r.base_multiple) * 100).toFixed(1)}% above its own), or TVL of ${money(Math.round(needTvl))} (+${(((needTvl - r.tvl_usd) / r.tvl_usd) * 100).toFixed(1)}%) at today’s multiple`,
+    );
+  } else {
+    shift += shiftRow('Above it', 'nothing — this is the board’s first row');
+  }
+  if (below) {
+    const tieMult = below.implied_value_usd / unit;
+    shift += shiftRow(
+      `Before #${below.rank} ${esc(below.name)} (${money(below.implied_value_usd)}) ties it`,
+      `its multiple could fall to ${tieMult.toFixed(2)}× (${(((r.base_multiple - tieMult) / r.base_multiple) * 100).toFixed(1)}% of cushion), or its TVL shrink to ${money(Math.round((below.implied_value_usd / (r.base_multiple * r.momentum_factor * r.seasoning_factor)) / share))} at today’s multiple`,
+    );
+  } else {
+    shift += shiftRow('Below it', 'nothing — this is the board’s last row');
+  }
+  if (r.implied_value_usd >= R.model.value_cap_usd) {
+    shift += shiftRow('The value cap', `this row sits at the model’s ${money(R.model.value_cap_usd)} cap, so the multiples above are floors, not exact break-evens`);
+  }
   $('detail-view').innerHTML = `
     <button class="back" id="back">← Back to the board</button>
     <div class="detail-head">
@@ -249,19 +361,21 @@ function renderDetail(r) {
       <div class="card"><h3>The model's arithmetic, step by step</h3>
         <div class="falls">${falls}</div>
         <p>Each step priced in turn, so the value can be traced back to the recorded TVL. Steps are shown rounded; the program itself rounds once, at the end.</p></div>
+      ${confCard}
     </div>
+    <div class="card farm-card"><h3>Farm plan — before and after a launch</h3>
+      <ol class="steps">${r.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>
+    <div class="card sens-card"><h3>What would change this rank</h3>
+      <table class="mini"><tbody>${shift}</tbody></table>
+      <p>The board’s own arithmetic aimed at the rows beside this one: the multiple, or the TVL at today’s multiple, at which the order would move. Everything else — momentum, seasoning, the custody share — held as recorded.</p></div>
     <div class="card sens-card"><h3>Sensitivity — which assumption the value hangs on</h3>
       <table class="mini"><tbody>${sens}</tbody></table>
       <p>One input changed at a time, the rest of the arithmetic untouched. The two percentile rows are exact — they are the traded-spread range stated above; the factor rows divide the priced value back by the factor as recorded on the row.</p></div>
     ${custodyNote}
-    <div class="cols">
-      <div class="card"><h3>Why this multiple — traded comparables in ${esc(r.category ?? 'its category')}</h3>${comps}
-        <p>${r.category_live > 0
-          ? `The category's traded median is <b>${r.category_median.toFixed(3)}×</b> across ${r.category_live} protocol${r.category_live === 1 ? '' : 's'} that record a token; shrunk toward the field median of ${R.model.global_median_ratio.toFixed(3)} (weight ${R.model.shrink_weight}), it prices ${esc(r.name)} at <b>${r.base_multiple.toFixed(3)}×</b>.`
-          : `No protocol in this category records a traded token, so the field median of ${R.model.global_median_ratio.toFixed(3)} prices ${esc(r.name)}.`}</p></div>
-      <div class="card"><h3>Farm plan — before and after a launch</h3>
-        <ol class="steps">${r.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>
-    </div>`;
+    <div class="card"><h3>Why this multiple — traded comparables in ${esc(r.category ?? 'its category')}</h3>${comps}
+      <p>${r.category_live > 0
+        ? `The category's traded median is <b>${r.category_median.toFixed(3)}×</b> across ${r.category_live} protocol${r.category_live === 1 ? '' : 's'} that record a token; shrunk toward the field median of ${R.model.global_median_ratio.toFixed(3)} (weight ${R.model.shrink_weight}), it prices ${esc(r.name)} at <b>${r.base_multiple.toFixed(3)}×</b>.`
+        : `No protocol in this category records a traded token, so the field median of ${R.model.global_median_ratio.toFixed(3)} prices ${esc(r.name)}.`}</p></div>`;
   $('back').addEventListener('click', () => { location.hash = '#/board'; });
 }
 
@@ -273,21 +387,50 @@ function route() {
     renderDetail(r);
     $('board-view').hidden = true;
     $('validation-view').hidden = true;
+    $('findings').hidden = true;
     $('detail-view').hidden = false;
     window.scrollTo(0, 0);
   } else {
     $('detail-view').hidden = true;
     $('board-view').hidden = false;
     $('validation-view').hidden = false;
+    $('findings').hidden = false;
   }
+}
+
+/* ---------- downloads: the rows on show, as a file of one's own ---------- */
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function exportCsv() {
+  const head = 'rank,name,slug,category,chains,tvl_usd,change_7d_pct,multiple,grade,implied_value_usd,range_low_usd,range_high_usd';
+  const cell = (s) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const lines = visibleRows().map((r) =>
+    [r.rank, cell(r.name), r.slug, cell(r.category ?? ''), cell(r.chains.join('; ')), r.tvl_usd,
+     r.change_7d === null ? '' : r.change_7d, r.base_multiple, r.confidence.grade,
+     r.implied_value_usd, r.value_low_usd, r.value_high_usd].join(','));
+  download('token-radar-board.csv', `${head}\n${lines.join('\n')}\n`, 'text/csv');
+}
+function exportJson() {
+  const out = visibleRows().map((r) => ({
+    slug: r.slug, name: r.name, rank: r.rank, implied_value_usd: r.implied_value_usd, farm_steps: r.farm_steps,
+  }));
+  download('token-radar-board.json', `${JSON.stringify({ rows: out }, null, 2)}\n`, 'application/json');
 }
 
 renderStats();
 renderModel();
+renderFindings();
 fillFilters();
 renderBoard();
 route();
 window.addEventListener('hashchange', route);
+$('dl-csv').addEventListener('click', exportCsv);
+$('dl-json').addEventListener('click', exportJson);
 $('q').addEventListener('input', (e) => { state.q = e.target.value; renderBoard(); });
 $('f-category').addEventListener('change', (e) => { state.category = e.target.value; renderBoard(); });
 $('f-chain').addEventListener('change', (e) => { state.chain = e.target.value; renderBoard(); });

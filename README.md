@@ -53,15 +53,18 @@ universe the same way.
   with a typical miss of 4.20× (36.7% within 3×, median prediction 0.88× the recorded cap),
   against 5.29× for a single field-wide multiple (36.7% within 3×, median 0.73×) — the
   categories earn their keep, and the fold-by-fold table is on the page for anyone to check.
-- **Estimator trials.** The same folds trial five rival estimators on every build —
+- **Estimator trials.** The same folds trial six rival estimators on every build —
   category medians with gentler (3) or stronger (12) shrinkage, geometric means, 15%
-  trimmed means, and TVL-weighted medians — and the dashboard reports them all. None beats
-  the shipped estimator's 4.20× typical miss on this snapshot (gentler shrinkage 4.71×,
-  stronger 4.69×, trimmed means 4.54× with a median prediction of 1.87× the actual cap,
-  geometric means 5.56×, TVL-weighted medians 6.27×), so the board's centre and weight are
-  a measured result, not a preference. A train-fold calibration of the predictions was
-  also trialled offline: it moved the typical miss only to 4.17× while thinning the
-  within-3× share, and was not adopted.
+  trimmed means, TVL-weighted medians, and a train-fold calibration that rescales each
+  fold's predictions by the median actual/predicted ratio of the other folds — and the
+  dashboard reports them all. None beats the shipped estimator's 4.20× typical miss on
+  this snapshot (gentler shrinkage 4.71×, stronger 4.69×, trimmed means 4.54× with a
+  median prediction of 1.87× the actual cap, geometric means 5.56×, TVL-weighted medians
+  6.27×, calibration 4.91× with a thinner within-3× share, 35.2% against 36.7%), so the
+  board's centre and weight are a measured result, not a preference. The calibration had
+  looked better in an earlier offline estimate (4.17×); implemented in the build, where
+  anyone can check it, it measures worse, and it is not adopted — the in-build number is
+  the one the dashboard prints.
 - **Per-category reliability.** The held-out predictions are also pooled by category, so
   the page states which yardsticks are firm and which are thin: on this snapshot RWA
   prices best (typical miss 2.32×, 66.7% within 3×) and Lending worst (7.19×), with
@@ -80,6 +83,30 @@ universe the same way.
   at a time (momentum or seasoning set to 1, the field median in place of the category
   multiple, the category's quartile multiples, the custody share doubled or halved), so a
   reader can see exactly which assumption a value hangs on.
+- **Confidence grades.** Every row is graded A–D by one stated rule, computed at build
+  time from the same holdout: the category's typical miss earns up to 2 points, the
+  number of traded members behind its multiple up to 1 (and loses points when there are
+  almost none), and the width of its traded spread up to 1. On this snapshot the board
+  grades 16 rows A (firm), 116 B, 133 C and 77 D (speculative) — the largest names sit at
+  C, honestly, because their category has a single traded member and the holdout never
+  scored it, so their grades read the pooled record (4.20×) and say so. The board is
+  sortable by grade, and the detail view shows each row's evidence and the full rule.
+- **Overshoot flags.** A category whose held-out predictions ran at a median of 1.5× the
+  recorded caps or more has systematically overpriced its traded members; its pre-token
+  rows are flagged in the detail view. Eight categories trip the flag on this snapshot —
+  Staking Pool most extremely (median 146.97×, on only two held out, which the flag's
+  wording states) — covering 80 of the 342 rows.
+- **What would change this rank.** The detail view also runs the model backwards: the
+  category multiple at which the row would pass the row above it, and the multiple at
+  which the row below would catch it, each translated into the TVL that would do the
+  same job at the multiple it actually carries — or a plain statement that no multiple
+  inside the model's own cap, or no value under its ceiling, could move it.
+- **Findings, changelog, exports.** The dashboard leads with a findings strip computed
+  from the holdout (the firmest and thinnest yardsticks, the overshoot census, the
+  board's own grade distribution), carries a methodology changelog in the validation
+  section that marks every design choice Measured or Judgement with its evidence, and
+  exports the currently filtered board as CSV or JSON. In the detail view the farm plan
+  now sits directly under the headline numbers, ahead of the sensitivity analysis.
 
 ## Farm plans
 
