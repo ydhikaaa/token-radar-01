@@ -90,6 +90,6 @@ writeFileSync(
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols read, ${snapshot.watchlist.length} on the watchlist, ` +
-    `${board.length} pre-token rows ranked, ${radar.live_size} token-bearing set aside as comparables\n` +
+    `${board.length} pre-token rows ranked, ${radar.live_size} set aside in the ledger (token-bearing yardsticks and custody products)\n` +
     `token radar: wrote board.json, data.js, dashboard/ (${dashFiles} files), screenshots/ (${shotNames.length} images), dossier.json in ${outDir}\n`,
 );

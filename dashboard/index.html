@@ -3,76 +3,100 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Token Launch Radar — every pre-token protocol, priced from the record</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">
-    <div class="brand-mark" aria-hidden="true"></div>
-    <div>
-      <h1>Token Launch Radar</h1>
-      <p class="tagline">Every protocol that records no token yet, ranked by what its token would be worth if its record stayed as it is — and how to farm it before it launches.</p>
-    </div>
+<header class="masthead">
+  <div class="mast-top">
+    <h1>Token Launch Radar</h1>
+    <p class="asof" id="asof"></p>
   </div>
-  <div class="stats" id="stats" aria-label="Snapshot summary"></div>
+  <p class="lede">Every protocol in the snapshot that records no token yet, priced by two models fitted on the snapshot's own record — a launch value from the tokens that already trade, times the odds that a protocol with this record records a token at all. No coefficient is set by hand and no protocol is named in the code: every term either model carries first had to lower the out-of-sample miss in two blind tests at once. This page recomputes the board's arithmetic in your browser and shows its working.</p>
+  <p class="scenario-line" id="scenario-line"></p>
 </header>
 
-<section class="model-strip" id="model-strip" aria-label="How implied value is computed"></section>
+<section class="cards" id="cards"></section>
 
-<section class="findings" id="findings" aria-label="What the model's own record says"></section>
+<section class="strip" id="integrity">
+  <h2>The ledger — all 758 protocols, each in exactly one group</h2>
+  <div class="ledger" id="ledger"></div>
+  <ul class="ticks" id="ticks"></ul>
+</section>
 
-<main>
-  <section id="board-view">
-    <div class="controls" role="search">
-      <label class="ctl grow">Search
-        <input id="q" type="search" placeholder="Protocol, category or slug…" autocomplete="off">
-      </label>
-      <label class="ctl">Category
-        <select id="f-category"><option value="">All categories</option></select>
-      </label>
-      <label class="ctl">Chain
-        <select id="f-chain"><option value="">All chains</option></select>
-      </label>
-      <label class="ctl check">
-        <input id="f-watch" type="checkbox"> Watchlist only
-      </label>
-      <span class="count" id="count"></span>
-      <span class="downloads">
-        <button type="button" id="dl-csv" class="dl">Download CSV</button>
-        <button type="button" id="dl-json" class="dl">Download JSON</button>
-      </span>
+<section class="evidence" id="evidence">
+  <h2>Out-of-sample evidence — the terms that survived both tests, and the ones that did not</h2>
+  <div class="evidence-grid">
+    <div>
+      <h3>Launch value: term ladder <span class="dim">(typical miss, lower is better)</span></h3>
+      <table class="ladder" id="value-ladder"></table>
+      <p class="fit-note" id="value-fit-note"></p>
+      <h3>Range honesty <span class="dim">(share of real caps inside the printed range)</span></h3>
+      <table class="ladder" id="honesty"></table>
     </div>
-    <div class="table-wrap">
-      <table id="board">
-        <thead>
-          <tr>
-            <th data-sort="rank" class="num">Rank</th>
-            <th data-sort="name">Protocol</th>
-            <th>Chains</th>
-            <th data-sort="tvl" class="num">TVL</th>
-            <th data-sort="change" class="num">7d %</th>
-            <th data-sort="age" class="num">Age</th>
-            <th data-sort="multiple" class="num">Multiple</th>
-            <th data-sort="grade">Grade</th>
-            <th data-sort="implied" class="num">Implied value</th>
-            <th class="num">Implied range</th>
-          </tr>
-        </thead>
-        <tbody id="rows"></tbody>
-      </table>
+    <div>
+      <h3>Token odds: term ladder <span class="dim">(Brier score, lower is better)</span></h3>
+      <table class="ladder" id="odds-ladder"></table>
+      <p class="fit-note" id="odds-fit-note"></p>
+      <h3>Odds calibration by age <span class="dim">(the record vs the model, band by band)</span></h3>
+      <table class="ladder" id="bands"></table>
     </div>
-    <p class="hint">Click a row for the protocol's detail view: the model's arithmetic step by step, a sensitivity table, what would change its rank, its traded comparables and its farm plan. Click a column heading to sort. The implied range prices the row at its category's 25th–75th percentile traded multiples. The grade reads the evidence behind the row's own number off the out-of-sample record — A firm, B fair, C thin, D speculative; the detail view shows the evidence and the rule. The download buttons export the rows currently shown, filters and all.</p>
+  </div>
+</section>
+
+<main id="board-view">
+  <section class="controls">
+    <div class="tabs" id="verdict-tabs"></div>
+    <div class="chips">
+      <button type="button" class="chip" id="chip-watchlist">Watchlist</button>
+      <button type="button" class="chip" id="chip-offlist">Off-list</button>
+    </div>
+    <input type="search" id="search" placeholder="Search protocols">
+    <select id="category"><option value="">All categories</option></select>
+    <select id="chain"><option value="">All chains</option></select>
+    <select id="sort">
+      <option value="rank">Sort: radar rank</option>
+      <option value="tvl">Sort: TVL</option>
+      <option value="odds">Sort: token odds</option>
+      <option value="nethour">Sort: net per hour</option>
+    </select>
   </section>
-
-  <section id="validation-view" aria-label="Out-of-sample validation of the valuation model"></section>
-
-  <section id="detail-view" hidden></section>
+  <section class="scenario-controls">
+    <label>Ticket $<input type="number" id="in-ticket" min="100" step="100"></label>
+    <label>Drop share %<input type="number" id="in-drop" min="1" max="30" step="1"></label>
+    <label>Horizon weeks<input type="number" id="in-weeks" min="1" max="52" step="1"></label>
+    <span class="dim">Verdicts reprice live under your scenario. Plan steps stay priced at the default $5,000 ticket. Capital is charged at a 5% T-Bill rate; a plan is worth farming at $25 an hour or better.</span>
+    <span class="exports">
+      <button type="button" id="export-csv">Export CSV</button>
+      <button type="button" id="export-json">Export JSON</button>
+    </span>
+  </section>
+  <p class="count" id="count"></p>
+  <div class="table-wrap">
+    <table class="board" id="board">
+      <thead>
+        <tr>
+          <th>Rank</th><th>Protocol</th><th>Category · Chain</th><th class="num">TVL</th>
+          <th class="num">7D</th><th class="num">No-token age</th><th>Token odds</th>
+          <th class="num">If it launches</th><th class="num">Implied value</th>
+          <th>Verdict, net of fees</th><th class="num">Net / hour</th><th>Farm plan</th>
+        </tr>
+      </thead>
+      <tbody id="board-body"></tbody>
+    </table>
+  </div>
 </main>
 
+<section id="detail-view" hidden>
+  <button type="button" id="back">← Back to the board</button>
+  <div id="detail"></div>
+</section>
+
 <footer>
-  <p>Implied value is this radar's own claim: what a token would be worth if the protocol's record stayed exactly as the snapshot holds it. It is not a prediction that any protocol will issue a token, or when. Data: the sealed DefiLlama snapshot named above; the board is rebuilt from it by the radar's program on every run.</p>
+  <p><strong>How to read this board.</strong> The implied value is a launch value times a probability, so it is an expected value, not a prediction: most of these protocols will never record a token, and the ones that do will mostly land inside the printed range, not on the point estimate. The verdict prices one stated farming scenario per row and finds most rows not worth the hours — that is the honest answer for a $5,000 ticket, and the controls above let you reprice it under your own. Custody products — bridges, liquid staking, exchange trackers, wrapped or versioned copies of someone else's asset — are accounted in the ledger, not ranked: a launch token of theirs would price an asset that already has a price.</p>
+  <p class="dim" id="source-line"></p>
 </footer>
+
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>
