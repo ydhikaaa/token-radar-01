@@ -1,12 +1,16 @@
 # Token Launch Radar
 
+[![make.fun competition](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/ydhikaaa/token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/ydhikaaa/token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01)
+
 A program plus the dashboard it writes. `main.ts` (Node 22, standard library only) reads the
 sealed DefiLlama snapshot, prices every protocol that records no token yet, and writes a
 ranked board (`board.json`), the dashboard's data (`data.js`), the dashboard itself and its
 screenshots into the output directory, finishing with `dossier.json` built by the vendored
-make.fun library. The dashboard is a static page — no network, no framework — with a
-sortable, filterable board, a detail view per protocol, a farm plan on every row, and the
-out-of-sample evidence for the model printed on the page itself.
+make.fun library. The dashboard is a static page — no network, no framework — with the
+out-of-sample evidence printed on the cover, a sortable and filterable board, a detail
+dossier beside the board and in full per protocol, and a costed farm plan on every row.
 
 ## The valuation model
 
@@ -18,73 +22,72 @@ a protocol with its record records a token at all.
 implied value = launch value × token odds
 ```
 
-- **Launch value — a size curve.** The protocols whose token already trades are the only
-  honest yardstick in the snapshot. On the 83 traded tokens with a usable cap (at least
-  $1M) and a listing date, log market cap is fitted on log TVL: a token launching at $100M
-  of TVL is worth $23.3M on this snapshot, and value grows as TVL to the power 0.389 ± 0.086
-  (the standard error and every row's rank range come from 200 bootstrap refits). A dollar
-  in a big pool prices a thinner slice than a dollar in a small one; the curve, not a
-  multiple, is what carries that.
+- **Launch value — a size curve on the clean comps.** The yardstick is the 75 traded tokens
+  with a usable cap (at least $1M) that are not custody products of someone else's asset —
+  a bridge's or liquid-staking token prices the wrapped asset, not a launch. Log market cap
+  is fitted on log TVL: a token launching at $100M of TVL is worth $19.7M on this snapshot,
+  value grows as TVL to the power 0.293 ± 0.107 (standard error and every row's rank range
+  from 200 bootstrap refits), and no launch is priced past the clean comps' own
+  80th-percentile cap, $49.3M.
 - **Token odds — a logit on the peers' record.** Of the 645 protocols DefiLlama has dated,
-  327 record a token. A logistic regression reads a protocol's years listed, its category's
-  own token share, its size, its 7-day growth and its chain count against that record. The
-  odds are the peers' record read against the protocol's own figures — not a forecast and
-  not a calendar.
-- **Every term is gated by two blind tests.** Nothing enters either model by hand. Each
-  candidate term, added in a stated order, had to lower the out-of-sample miss in both
-  tests at once — leave-one-out and walk-forward (expanding window: earlier-listed tokens
-  price later-listed ones) for the launch value; ten-fold and walk-forward Brier scores for
-  the odds — with a negative control (another row's 7-day growth) that must not help, and
-  does not. The dashboard prints both ladders in full, kept terms and rejected ones alike.
-  On this snapshot the size curve survives (typical miss ×2.57 leave-one-out, ×2.43
-  walk-forward, against ×3.67 / ×4.22 for a flat cap/TVL multiple), and so do all five odds
-  terms (Brier 0.192 ten-fold against 0.250 for the base rate). The category and family
-  effects improved leave-one-out and failed walk-forward, so they are not in the launch
-  value: what a protocol does moves whether it launches, on this record — not what the
-  token is worth. Growth and age likewise enter only through the odds.
-- **The range, and its honesty.** Each row's range is the launch value spread by the
-  traded residuals' quartiles (P25–P75), times the same odds. The page prints how often
-  real caps actually fell inside the printed ranges on the blind tests: within ×3 for 59%
-  (leave-one-out) and 60% (walk-forward) of traded tokens; inside P25–P75 for 49% and 55%
-  against the 50% the range states; inside P10–P90 for 78% and 79% against a stated 80%.
-  The odds are checked the same way, band by band: among peers listed 3+ years, 79% record
-  a token and the model's mean odds for the band are 73%.
-- **The ledger.** Custody products are accounted, not ranked: a launch token of a bridge,
-  a liquid-staking protocol, an exchange tracker, or a wrapped or versioned copy would
-  price someone else's asset. The dashboard's ledger places all 758 snapshot protocols in
-  exactly one group — 203 ranked, 110 traded yardsticks, 306 recording a token with no
-  usable cap, and 139 custody outs (44 bridges, 43 liquid staking, 42 exchange custody,
-  10 versioned or wrapped) — and the page recomputes the board's checksum, totals, launch
-  values and implied values in the browser and ticks them off. All 40 watchlist protocols
-  are ranked. Nothing in the model is a list of names: run the program on a different
-  snapshot and it prices that universe the same way.
-- **Rank ranges.** Each row's rank carries the P25–P75 of its rank across the 200
-  bootstrap refits of both models, so a rank that rests on a knife-edge says so.
+  327 record a token. A logistic regression reads years listed (with an age bend), the
+  category's and the chains' token shares, size, 7-day growth, chain count, and whether
+  another protocol under the same family name already records a token. The odds are the
+  peers' record read against a protocol's own figures — not a forecast and not a calendar.
 
-## Verdicts and farm plans
+## Every term had to earn its place twice
 
-Every row carries a five-step farm plan generated from its own record — a setup on its main
-chain, two core actions specific to what its category actually does (supply and borrow for
-lending, vault-and-hold for yield, shield and transfer for privacy…), a momentum-, drift-
-or second-chain step drawn from its own figures, and a stay-eligible step — and each step
-carries its cost in network fees over the horizon and the reader's time. The plan's totals
-price the row's verdict under one stated scenario — a $5,000 ticket, 8% of the token to
-farmers, 12 weeks, capital charged at a 5% T-Bill rate:
+Each candidate term is added in order and kept only if it lowers the miss in **both** blind
+tests — leave-one-out and walk-forward for launch value, ten-fold and walk-forward Brier
+for the odds — with a placebo term at the end of each ladder that must not help. On this
+snapshot 3 of 8 value terms survive (size curve, the P80 cap, chain count; the category
+and family effects are tested and rejected) and 8 of 9 odds terms survive (only the
+slug-length placebo is rejected). The family term is the single biggest cut to the odds
+error. The full ladders, with every rejection, are printed on the dashboard cover.
 
-```
-expected drop − plan fees − capital charge = net, and net per hour
-```
+Validation, as printed on the cover:
 
-A row is **Farm** when the net clears $25 an hour, **Marginal** when it merely clears zero,
-and **Skip** otherwise. On this snapshot: 30 Farm, 48 Marginal, 125 Skip — most rows are
-not worth a $5,000 ticket's hours, and the board says so on its face. The dashboard's
-scenario controls reprice every verdict live under a different ticket, drop share or
-horizon.
+- Launch value: walk-forward typical miss **×1.74** median (mean ×3.38), leave-one-out
+  median ×2.64, against ×3.33 for a flat cap/TVL multiple. The printed P25–P75 range held
+  57% of real caps walk-forward (it states 50%); P10–P90 held 73% (states 80%).
+- Token odds: Brier **0.155** ten-fold and 0.141 walk-forward, AUC **0.859** / 0.855,
+  against 0.250 for the peers' base rate. Calibration by age band is printed beside it.
 
-## Running it
+## Protocol accounting — all 758
+
+Every protocol in the snapshot sits in exactly one group, printed on the cover:
+**758 = 203 ranked + 416 live-token + 139 set aside.** The ranked 203 split into the
+40-protocol watchlist in full, 20 off-list above the $50M floor, and 143 early below it.
+The live-token 416 split into 110 priced comps and 306 recorded with no usable cap. The
+139 set aside are custody products — bridges (44), liquid staking (43), exchange trackers
+(42), versioned or wrapped copies (10) — named on the cover (Binance CEX, OKX, Lido,
+LayerZero V2, Bybit, Bitfinex …) and never ranked: a launch token of theirs would price
+someone else's asset, and a board ranking traded tokens as pre-token is not a radar.
+
+## The verdicts, priced pro-rata
+
+Each row carries a five-step farm plan with a cost and a time per step, and a verdict under
+one stated scenario: a $7,500 ticket, 8% of the token to farmers, 12 weeks, a 6% capital
+charge, and a $25/hour hurdle. The expected drop is pro-rata in the protocol's TVL; net is
+the drop minus plan fees minus the capital charge, and net per hour divides by the plan's
+hours. On this snapshot 33 of 203 rows clear the wage, 19 are marginal and 151 are a skip;
+the worst rows are named in a "never farm" strip on the cover, and every row prints its
+break-even ticket — the position size at which its plan's hours would pay the hurdle. The
+dashboard controls reprice every verdict live under your own ticket, drop share and horizon,
+and the board exports to CSV and JSON.
+
+The dashboard also re-checks itself on the cover: board rows recomputed, ranks 1–203 in
+order with values never rising, totals and checksum equal to `main.ts`, every implied value
+recomputed as launch × odds, watchlist 40 of 40, ledger 758 of 758.
+
+## Run it
 
 ```
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.json>
+mkdir -p out
+MAKEFUN_OUTPUT_DIR=out node main.ts --input <kit>/input/snapshot.json
 ```
 
-The program is deterministic: two runs on the same snapshot write the same bytes.
+Node 22, standard library only; the output is deterministic byte for byte. The dashboard
+opens from `out/dashboard/index.html` with `out/data.js` beside it.
+
+MIT licensed. Built for the make.fun token-radar-01 bounty.

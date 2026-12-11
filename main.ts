@@ -1,10 +1,11 @@
-// Token launch radar (token-radar-01): a Node 22 program, standard library only.
+// Token launch radar (token-radar-01), round 6: a Node 22 program, standard library only.
 //
 // It reads the sealed DefiLlama snapshot (--input <file|dir>, default /input/snapshot.json),
-// prices every protocol that records no token with the model in lib/model.ts, and writes the
-// ranked board to board.json, the dashboard's data to data.js, copies dashboard/ and
-// screenshots/ across, and finishes with dossier.json, built by the vendored make.fun
-// library from the very outputs the scorer will rebuild it from. Run it locally with:
+// prices every protocol that records no token with the model in lib/model.ts — launch value
+// from the clean comps, capped at their P80 cap, times token odds from the peers' record —
+// and writes the ranked board to board.json, the dashboard's data to data.js, copies
+// dashboard/ and screenshots/ across, and finishes with dossier.json, built by the vendored
+// make.fun library from the very outputs the scorer will rebuild it from. Run it locally with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <kit>/input/snapshot.json
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ import { buildDossier } from './vendor/makefun-board.ts';
 const root = fileURLToPath(new URL('.', import.meta.url));
 
 const TEXT_MAX_BYTES = 65_536; // the dossier text cap the judge reads the dashboard's source through
-const SHOT_CAPS = { max: 4, max_bytes: 524_288 };
+const SHOT_CAPS = { max: 4, max_bytes: 524_288 }; // three shots, each well under the cap
 const DASH_CAPS = { max_files: 400, max_bytes: 4_194_304 };
 const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 

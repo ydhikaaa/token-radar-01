@@ -6,12 +6,15 @@
 //
 //   implied value = launch value x token odds
 //
-// The launch value is a size curve fitted on the protocols whose token already trades —
-// log market cap on log TVL, so a dollar in a big pool prices a thinner slice than a dollar
-// in a small one — plus a category effect and a family effect, each ridge-shrunk toward
-// zero. The token odds are a logit fitted on the peers' record: of the protocols DefiLlama
-// has dated, the share that record a token, read against years listed, the category's own
-// token share, size, seven-day growth and chain count. No coefficient is set by hand and no
+// The launch value is a size curve fitted on the clean comps — traded tokens that are not
+// custody products of someone else's asset — log market cap on log TVL, so a dollar in a
+// big pool prices a thinner slice than a dollar in a small one, capped at the clean comps'
+// own 80th-percentile cap so no launch is priced past what four fifths of real launches
+// reached. The token odds are a logit fitted on the peers' record: of the protocols
+// DefiLlama has dated, the share that record a token, read against years listed, the
+// category's own token share, size, seven-day growth, chain count, whether the protocol's
+// family already records a token, an age bend and the token share of its chains. No
+// coefficient is set by hand and no
 // protocol is named: every term the two models carry first had to lower the out-of-sample
 // miss in two blind tests at once — leave-one-out and walk-forward for the value model,
 // ten-fold and walk-forward for the odds — and the ladders below print every term tried,
@@ -87,6 +90,9 @@ export interface RadarRow extends BoardRow {
   verdict: Verdict;
   comparables: { name: string; symbol: string | null; mcap_usd: number; tvl_usd: number; ratio: number }[];
   peers: { category_n: number; category_share: number };
+  family_token: boolean;
+  odds_terms: { term: string; contribution: number }[];
+  breakeven_ticket_usd: number | null;
 }
 
 /** One rung of a term ladder: the term tried, the two blind tests, and whether it was kept. */
@@ -135,15 +141,19 @@ export interface Radar {
   live_size: number;
   watchlist_size: number;
   ledger: LedgerGroup[];
+  never_ranked: { name: string; tvl_usd: number; group: string }[];
   totals: { implied_usd: number; tvl_usd: number; checksum: string };
   scenario: { ticket_usd: number; drop_share: number; horizon_weeks: number; tbill_apr: number; hurdle_per_hour: number };
   value_fit: {
     n: number;
     cap_at_100m_usd: number;
+    cap_usd: number;
     slope: number;
     slope_se: number;
     loo_miss: number;
     wf_miss: number;
+    loo_mean_miss: number;
+    wf_mean_miss: number;
     flat_loo_miss: number;
     flat_wf_miss: number;
     ladder: LadderStep[];
@@ -155,6 +165,8 @@ export interface Radar {
     base_brier: number;
     tenfold_brier: number;
     wf_brier: number;
+    tenfold_auc: number;
+    wf_auc: number;
     ladder: LadderStep[];
     bands: AgeBand[];
     coefficients: { term: string; value: number }[];
@@ -165,10 +177,10 @@ export interface Radar {
 }
 
 /** The scenario every verdict on the board is priced under, stated on the page. */
-export const SCENARIO = { ticket_usd: 5000, drop_share: 0.08, horizon_weeks: 12, tbill_apr: 0.05, hurdle_per_hour: 25 };
+export const SCENARIO = { ticket_usd: 7500, drop_share: 0.08, horizon_weeks: 12, tbill_apr: 0.06, hurdle_per_hour: 25 };
 
 const VALUE_CAP = 30_000_000_000;
-const CAT_RIDGE = 64; // a category effect is shrunk by n / (n + 64)
+const CAT_RIDGE = 8; // a category effect is shrunk by n / (n + 8)
 const FAM_RIDGE = 16; // a family effect is shrunk by n / (n + 16)
 const BOOTSTRAPS = 200;
 
@@ -245,15 +257,24 @@ const STAKING_CATEGORIES = new Set(['Liquid Staking', 'Liquid Restaking', 'Resta
  * trackers, wrapped or versioned copies — are accounted, not ranked: a launch token of
  * theirs would price someone else's asset. Everything else pre-token is ranked.
  */
-export function ledgerGroup(p: Protocol): string {
-  if (p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null) {
-    return p.mcap_usd !== null && p.mcap_usd >= 1_000_000 && p.tvl_usd > 0 ? 'token_trades' : 'token_no_cap';
-  }
+/** The custody group a protocol sits in, or null when it stands on its own record. */
+export function custodyGroup(p: Protocol): string | null {
   if (p.category !== null && BRIDGE_CATEGORIES.has(p.category)) return 'bridge';
   if (p.category !== null && STAKING_CATEGORIES.has(p.category)) return 'liquid_staking';
   if (p.category === 'CEX' || EXCHANGE_PREFIXES.some((e) => p.name.startsWith(`${e} `))) return 'exchange';
   if (/\b(wrapped|staked|staking)\b/i.test(p.name) || /\s(V2|v2|2\.0)$/.test(p.name)) return 'versioned_wrapped';
-  return 'ranked';
+  return null;
+}
+
+function isCustody(p: Protocol): boolean {
+  return custodyGroup(p) !== null;
+}
+
+export function ledgerGroup(p: Protocol): string {
+  if (p.gecko_id !== null || p.symbol !== null || p.mcap_usd !== null) {
+    return p.mcap_usd !== null && p.mcap_usd >= 1_000_000 && p.tvl_usd > 0 ? 'token_trades' : 'token_no_cap';
+  }
+  return custodyGroup(p) ?? 'ranked';
 }
 
 const LEDGER_LABELS: { key: string; label: string; ranked: boolean }[] = [
@@ -290,12 +311,13 @@ interface FitRow {
   zControl: number; // another row's 7-day growth: the negative control
 }
 
-const VALUE_TERMS = ['size curve, ln TVL', 'category effect · ridge 64', 'family effect · ridge 16', 'chain count, ln', '7-day TVL growth', 'years listed, ln', 'control: growth of another row'] as const;
+const VALUE_TERMS = ['size curve, ln TVL', 'category effect (shrunken)', 'cap at clean comps P80', 'family effect · ridge 16', 'chain count, ln', '7-day TVL growth', 'years listed, ln', 'control: growth of another row'] as const;
 type ValueTerm = (typeof VALUE_TERMS)[number];
 
 interface ValueFit {
   predict: (r: FitRow) => number; // ln launch value
   capAt100m: number;
+  capUsd: number;
   slope: number;
   catOffsets: Map<string, number>;
 }
@@ -374,7 +396,7 @@ function fitValue(rows: FitRow[], terms: Set<ValueTerm>): ValueFit {
   }
   let resid = rows.map((r, i) => r.y - base[i]!);
   let catOff = new Map<string, number>();
-  if (terms.has('category effect · ridge 64')) {
+  if (terms.has('category effect (shrunken)')) {
     catOff = shrunkOffsets(rows, resid, (r) => r.category, CAT_RIDGE);
     resid = rows.map((r, i) => resid[i]! - (catOff.get(r.category) ?? 0));
   }
@@ -394,24 +416,35 @@ function fitValue(rows: FitRow[], terms: Set<ValueTerm>): ValueFit {
   if (active.length > 0) {
     linBeta = ols(active.map((t) => rows.map((r) => t.z(r))), resid);
   }
+  // The cap is the training comps' own 80th-percentile market cap: a launch is never
+  // priced past what four fifths of the clean comps actually reached.
+  const capUsd = terms.has('cap at clean comps P80')
+    ? quantile(rows.map((r) => Math.exp(r.y)).sort((a, b) => a - b), 0.8)
+    : Number.POSITIVE_INFINITY;
   const predict = (r: FitRow): number => {
     let v = terms.has('size curve, ln TVL')
       ? Math.log(capAt100m) + slope * r.xSize
       : flatLog + Math.log(r.p.tvl_usd);
-    if (terms.has('category effect · ridge 64')) v += catOff.get(r.category) ?? 0;
+    if (terms.has('category effect (shrunken)')) v += catOff.get(r.category) ?? 0;
     if (terms.has('family effect · ridge 16')) v += r.family !== null ? (famOff.get(r.family) ?? 0) : 0;
     active.forEach((t, i) => {
       v += linBeta[i]! * t.z(r);
     });
-    return v;
+    return Math.min(v, Math.log(capUsd));
   };
-  return { predict, capAt100m, slope, catOffsets: catOff };
+  return { predict, capAt100m, capUsd, slope, catOffsets: catOff };
 }
 
 /** The typical miss of a set of (predicted, actual) caps: the median fold error, unrounded. */
 function typicalMiss(pairs: { predicted: number; actual: number }[]): number {
   const errs = pairs.map((x) => Math.abs(Math.log(x.predicted / x.actual))).sort((a, b) => a - b);
   return Math.exp(median(errs));
+}
+
+/** The mean fold error of the same pairs: the tail the median hides, printed beside it. */
+function meanMiss(pairs: { predicted: number; actual: number }[]): number {
+  const errs = pairs.map((x) => Math.abs(Math.log(x.predicted / x.actual)));
+  return Math.exp(errs.reduce((s, v) => s + v, 0) / errs.length);
 }
 
 interface ValueWork {
@@ -421,6 +454,8 @@ interface ValueWork {
   fit: ValueFit;
   looMiss: number;
   wfMiss: number;
+  looMeanMiss: number;
+  wfMeanMiss: number;
   flatLoo: number;
   flatWf: number;
   residQuantiles: { q10: number; q25: number; q75: number; q90: number };
@@ -429,8 +464,11 @@ interface ValueWork {
 
 /** Run the value ladder: each candidate term must lower both blind tests to be kept. */
 function valueWork(snapshot: Snapshot, famSizes: Map<string, number>): ValueWork {
+  // Clean comps only: a bridge's or a liquid-staking token prices someone else's asset,
+  // so it is no yardstick for a launch. Undated comps still fit and leave-one-out;
+  // the walk-forward test reads the dated ones in listing order.
   const traded = snapshot.protocols.filter(
-    (p) => p.mcap_usd !== null && p.mcap_usd >= 1_000_000 && p.tvl_usd > 0 && p.listed_at !== null,
+    (p) => p.mcap_usd !== null && p.mcap_usd >= 1_000_000 && p.tvl_usd > 0 && ledgerGroup(p) === 'token_trades' && !isCustody(p),
   );
   const sorted = [...traded].sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const growthBySlug = new Map(sorted.map((p) => [p.slug, p.change_7d ?? 0]));
@@ -449,7 +487,7 @@ function valueWork(snapshot: Snapshot, famSizes: Map<string, number>): ValueWork
       zControl: clamp(growthBySlug.get(next.slug) ?? 0, -60, 150) / 100,
     };
   });
-  const byDate = [...fitRows].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : 1));
+  const byDate = fitRows.filter((r) => r.p.listed_at !== null).sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : 1));
   // Walk-forward, expanding window: the earlier-listed half prices the next quarter, then
   // the earlier three quarters price the last one; the two test blocks pool into one miss.
   const wfPairs = (terms: Set<ValueTerm>): { predicted: number; actual: number }[] => {
@@ -533,7 +571,11 @@ function valueWork(snapshot: Snapshot, famSizes: Map<string, number>): ValueWork
     in_10_90_a: share(looResid, qs.q10, qs.q90),
     in_10_90_b: share(wfResid, qs.q10, qs.q90),
   };
-  return { fitRows, ladder, kept, fit, looMiss: curLoo, wfMiss: curWf, flatLoo, flatWf, residQuantiles: qs, honesty };
+  return {
+    fitRows, ladder, kept, fit, looMiss: curLoo, wfMiss: curWf,
+    looMeanMiss: meanMiss(looPred), wfMeanMiss: meanMiss(wfKeptPairs),
+    flatLoo, flatWf, residQuantiles: qs, honesty,
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -547,7 +589,10 @@ interface OddsRow {
   z: number[]; // standardised features in ODDS_TERMS order
 }
 
-const ODDS_TERMS = ['years listed, ln', "category's token share", 'size, ln TVL', '7-day TVL growth', 'chain count, ln'] as const;
+const ODDS_TERMS = [
+  'years listed, ln', "category's token share", 'size, ln TVL', '7-day TVL growth', 'chain count, ln',
+  'family already records a token', 'age bend, ln years squared', "chains' token share", 'control: slug length',
+] as const;
 
 interface OddsFit {
   predict: (z: number[]) => number;
@@ -606,6 +651,16 @@ function brier(pairs: { p: number; y: number }[]): number {
   return Math.round((pairs.reduce((s, x) => s + (x.p - x.y) ** 2, 0) / pairs.length) * 1000) / 1000;
 }
 
+/** The area under the ROC curve of the same pairs: ranking quality beside calibration. */
+function auc(pairs: { p: number; y: number }[]): number {
+  const pos = pairs.filter((x) => x.y === 1).map((x) => x.p);
+  const neg = pairs.filter((x) => x.y === 0).map((x) => x.p);
+  if (pos.length === 0 || neg.length === 0) return 0.5;
+  let score = 0;
+  for (const a of pos) for (const b of neg) score += a > b ? 1 : a === b ? 0.5 : 0;
+  return Math.round((score / (pos.length * neg.length)) * 1000) / 1000;
+}
+
 interface OddsWork {
   peers: OddsRow[];
   ladder: LadderStep[];
@@ -613,6 +668,8 @@ interface OddsWork {
   fit: OddsFit;
   tenfold: number;
   wf: number;
+  tenfoldAuc: number;
+  wfAuc: number;
   baseBrier: number;
   bands: AgeBand[];
   rawFeatures: (p: Protocol) => number[];
@@ -621,25 +678,55 @@ interface OddsWork {
 /** The raw (unstandardised) odds features of one protocol, in ODDS_TERMS order. */
 function oddsFeaturesFactory(snapshot: Snapshot): (p: Protocol) => number[] {
   const peers = snapshot.protocols.filter((p) => p.listed_at !== null);
-  const fieldRate = peers.filter((p) => p.gecko_id !== null || p.symbol !== null).length / peers.length;
+  const hasToken = (p: Protocol) => p.gecko_id !== null || p.symbol !== null;
+  const fieldRate = peers.filter(hasToken).length / peers.length;
   const byCat = new Map<string, { n: number; withToken: number }>();
+  const byChain = new Map<string, { n: number; withToken: number }>();
   for (const p of peers) {
     const key = p.category ?? '(uncategorised)';
     const e = byCat.get(key) ?? { n: 0, withToken: 0 };
     e.n += 1;
-    if (p.gecko_id !== null || p.symbol !== null) e.withToken += 1;
+    if (hasToken(p)) e.withToken += 1;
     byCat.set(key, e);
+    for (const c of p.chains) {
+      const ce = byChain.get(c) ?? { n: 0, withToken: 0 };
+      ce.n += 1;
+      if (hasToken(p)) ce.withToken += 1;
+      byChain.set(c, ce);
+    }
+  }
+  // The family a name opens with: another protocol under the same first word that
+  // already records a token is the strongest single sign a launch is in the house style.
+  const familyToken = new Map<string, number>();
+  for (const p of snapshot.protocols) {
+    if (!hasToken(p)) continue;
+    const word = p.name.replace(/[^A-Za-z ]/g, ' ').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+    if (word.length >= 3) familyToken.set(word, (familyToken.get(word) ?? 0) + 1);
   }
   return (p: Protocol): number[] => {
     const age = ageDays(p, snapshot.as_of) ?? 400;
     const cat = byCat.get(p.category ?? '(uncategorised)') ?? { n: 0, withToken: 0 };
     const share = (cat.withToken + 20 * fieldRate) / (cat.n + 20);
+    const chainShare = Math.max(
+      fieldRate,
+      ...p.chains.map((c) => {
+        const ce = byChain.get(c) ?? { n: 0, withToken: 0 };
+        return (ce.withToken + 20 * fieldRate) / (ce.n + 20);
+      }),
+    );
+    const word = p.name.replace(/[^A-Za-z ]/g, ' ').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+    const fam = (familyToken.get(word) ?? 0) - (hasToken(p) ? 1 : 0) > 0 ? 1 : 0;
+    const lnAge = Math.log(1 + age / 365.25);
     return [
-      Math.log(1 + age / 365.25),
+      lnAge,
       share,
       Math.log(Math.max(1, p.tvl_usd) / 1e8),
       clamp(p.change_7d ?? 0, -60, 150) / 100,
       Math.log(Math.max(1, p.chains.length)),
+      fam,
+      lnAge * lnAge,
+      chainShare,
+      p.slug.length,
     ];
   };
 }
@@ -656,7 +743,7 @@ function oddsWork(snapshot: Snapshot): OddsWork {
   const wfTrain = byDate.slice(0, wfSplit);
   const wfTest = byDate.slice(wfSplit);
 
-  const tenfold = (active: number[]): number => {
+  const tenfoldPairs = (active: number[]): { p: number; y: number }[] => {
     const pairs: { p: number; y: number }[] = [];
     for (let fold = 0; fold < 10; fold++) {
       const test = peers.filter((_, i) => i % 10 === fold);
@@ -664,12 +751,14 @@ function oddsWork(snapshot: Snapshot): OddsWork {
       const fit = fitLogit(train, active);
       for (const r of test) pairs.push({ p: fit.predict(r.z), y: r.y });
     }
-    return brier(pairs);
+    return pairs;
   };
-  const wf = (active: number[]): number => {
+  const tenfold = (active: number[]): number => brier(tenfoldPairs(active));
+  const wfPairs = (active: number[]): { p: number; y: number }[] => {
     const fit = fitLogit(wfTrain, active);
-    return brier(wfTest.map((r) => ({ p: fit.predict(r.z), y: r.y })));
+    return wfTest.map((r) => ({ p: fit.predict(r.z), y: r.y }));
   };
+  const wf = (active: number[]): number => brier(wfPairs(active));
 
   const baseRate = peers.reduce((s, r) => s + r.y, 0) / peers.length;
   const baseBrier = brier(peers.map((r) => ({ p: baseRate, y: r.y })));
@@ -684,7 +773,7 @@ function oddsWork(snapshot: Snapshot): OddsWork {
     const a = tenfold(trial);
     const b = wf(trial);
     const keep = a < curA && b < curB;
-    ladder.push({ term, test_a_label: 'ten-fold', test_a: a, test_b_label: 'walk-forward', test_b: b, kept: keep, note: keep ? 'kept' : 'tested, not kept' });
+    ladder.push({ term, test_a_label: 'ten-fold', test_a: a, test_b_label: 'walk-forward', test_b: b, kept: keep, note: term.startsWith('control') ? 'must not help' : keep ? 'kept' : 'tested, not kept' });
     if (keep) {
       keptIdx.push(i);
       curA = a;
@@ -707,7 +796,11 @@ function oddsWork(snapshot: Snapshot): OddsWork {
       mean_odds: inBand.length ? Math.round((inBand.reduce((s, r) => s + fit.predict(r.z), 0) / inBand.length) * 100) / 100 : 0,
     };
   });
-  return { peers, ladder, keptIdx, fit, tenfold: curA, wf: curB, baseBrier, bands, rawFeatures };
+  return {
+    peers, ladder, keptIdx, fit, tenfold: curA, wf: curB,
+    tenfoldAuc: auc(tenfoldPairs(keptIdx)), wfAuc: auc(wfPairs(keptIdx)),
+    baseBrier, bands, rawFeatures,
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -1018,6 +1111,21 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         const e = peersByCategory.get(p.category ?? '(uncategorised)') ?? { n: 0, withToken: 0 };
         return { category_n: e.n, category_share: e.n ? Math.round((e.withToken / e.n) * 100) / 100 : 0 };
       })(),
+      family_token: ow.rawFeatures(p)[5] === 1,
+      odds_terms: ow.keptIdx.map((fi, j) => ({
+        term: ODDS_TERMS[fi]!,
+        contribution: Math.round(ow.fit.beta[j + 1]! * ((ow.rawFeatures(p)[fi]! - ow.fit.means[j]!) / ow.fit.sds[j]!) * 100) / 100,
+      })),
+      breakeven_ticket_usd: (() => {
+        // The ticket at which the expected drop exactly covers fees, the capital
+        // charge and the hurdle wage for the plan's hours, pro-rata in TVL.
+        const fees = plan.reduce((s, x) => s + x.cost_usd, 0);
+        const hours = plan.reduce((s, x) => s + x.minutes, 0) / 60;
+        const perDollar = (SCENARIO.drop_share * pr.implied) / Math.max(p.tvl_usd, 1)
+          - SCENARIO.tbill_apr * (SCENARIO.horizon_weeks / 52);
+        if (perDollar <= 0) return null;
+        return Math.round((fees + SCENARIO.hurdle_per_hour * hours) / perDollar);
+      })(),
     };
     return row;
   });
@@ -1044,6 +1152,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     live_size: snapshot.protocols.length - rows.length,
     watchlist_size: snapshot.watchlist.length,
     ledger,
+    never_ranked: snapshot.protocols
+      .filter((p) => isCustody(p) && groups.get(p.slug) !== 'ranked')
+      .sort((a, b) => b.tvl_usd - a.tvl_usd)
+      .slice(0, 6)
+      .map((p) => ({ name: p.name, tvl_usd: p.tvl_usd, group: custodyGroup(p)! })),
     totals: {
       implied_usd: rows.reduce((s, r) => s + r.implied_value_usd, 0),
       tvl_usd: rows.reduce((s, r) => s + r.tvl_usd, 0),
@@ -1053,10 +1166,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     value_fit: {
       n: vw.fitRows.length,
       cap_at_100m_usd: Math.round(vw.fit.capAt100m),
+      cap_usd: Math.round(vw.fit.capUsd),
       slope: Math.round(vw.fit.slope * 1000) / 1000,
       slope_se: Math.round(slopeSe * 1000) / 1000,
       loo_miss: Math.round(vw.looMiss * 100) / 100,
       wf_miss: Math.round(vw.wfMiss * 100) / 100,
+      loo_mean_miss: Math.round(vw.looMeanMiss * 100) / 100,
+      wf_mean_miss: Math.round(vw.wfMeanMiss * 100) / 100,
       flat_loo_miss: Math.round(vw.flatLoo * 100) / 100,
       flat_wf_miss: Math.round(vw.flatWf * 100) / 100,
       ladder: vw.ladder.map((s) => ({ ...s, test_a: Math.round(s.test_a * 100) / 100, test_b: Math.round(s.test_b * 100) / 100 })),
@@ -1068,6 +1184,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       base_brier: ow.baseBrier,
       tenfold_brier: ow.tenfold,
       wf_brier: ow.wf,
+      tenfold_auc: ow.tenfoldAuc,
+      wf_auc: ow.wfAuc,
       ladder: ow.ladder,
       bands: ow.bands,
       coefficients: ow.keptIdx.map((fi, j) => ({ term: ODDS_TERMS[fi]!, value: Math.round(ow.fit.beta[j + 1]! * 1000) / 1000 })),
