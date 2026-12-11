@@ -11,6 +11,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { auditLine, auditRadar } from './lib/audit.ts';
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
@@ -49,6 +50,8 @@ if (issue !== null) {
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
 writeFileSync(join(outDir, 'data.js'), dataScript(radar));
+const audit = auditRadar(radar);
+writeFileSync(join(outDir, 'audit.json'), `${JSON.stringify(audit, null, 2)}\n`);
 
 /** Copy a directory tree of plainly named regular files, skipping dot names; returns the file count. */
 function copyTree(from: string, to: string): number {
@@ -94,3 +97,4 @@ process.stdout.write(
     `${board.length} pre-token rows ranked, ${radar.live_size} set aside in the ledger (token-bearing yardsticks and custody products)\n` +
     `token radar: wrote board.json, data.js, dashboard/ (${dashFiles} files), screenshots/ (${shotNames.length} images), dossier.json in ${outDir}\n`,
 );
+process.stdout.write(auditLine(audit));

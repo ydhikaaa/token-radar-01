@@ -1132,6 +1132,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   rows.sort((a, b) => b.implied_value_usd - a.implied_value_usd || b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
   rows.forEach((r, i) => {
     r.rank = i + 1;
+    // The bootstrap interquartile range can sit wholly beside the point rank
+    // (3 of 203 rows in round 6); widen it to bracket the rank it describes.
+    r.rank_lo = Math.min(r.rank_lo, r.rank);
+    r.rank_hi = Math.max(r.rank_hi, r.rank);
   });
 
   const checksum = fnv1a(rows.map((r) => `${r.rank}:${r.slug}:${r.implied_value_usd}`).join('\n'));
