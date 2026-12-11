@@ -15,6 +15,7 @@
 // feeds back into the ranking: the audit is evidence about the entry, not an
 // input to it, which keeps the scorer's rebuild byte-for-byte deterministic.
 
+import { SCENARIO, verdictFor } from './model.ts';
 import type { Radar, RadarRow } from './model.ts';
 
 /** One named audit check with the numbers behind its verdict. */
@@ -50,6 +51,8 @@ export interface RadarAudit {
   rank_spans: { median_span: number; widest_slug: string; widest_span: number };
   categories: { category: string; rows: number; implied_usd: number }[];
   watchlist: { rows: number; farm: number; median_odds: number };
+  sensitivity: { ticket_usd: number; farm: number; marginal: number; skip: number; best_net_per_hour: number }[];
+  category_verdicts: { category: string; farm: number; marginal: number; skip: number }[];
   checks: AuditCheck[];
   checks_passed: number;
   checks_total: number;
@@ -292,6 +295,13 @@ export function auditRadar(radar: Radar): RadarAudit {
     rank_spans: rankSpans(rows),
     categories: categoryTotals(rows),
     watchlist: watchlistSlice(rows),
+    sensitivity: ticketSensitivity(radar, (row, ticket) =>
+      verdictFor(
+        { tvl_usd: row.tvl_usd, implied_value_usd: row.implied_value_usd, plan: row.plan },
+        { ...SCENARIO, ticket_usd: ticket },
+      ),
+    ),
+    category_verdicts: categoryVerdicts(rows),
   };
   const checks = runChecks(radar, partial);
   return {
@@ -309,6 +319,78 @@ export function auditLine(audit: RadarAudit): string {
   return (
     `token radar audit: ${audit.checks_passed}/${audit.checks_total} checks pass, ` +
     `${audit.verdicts.Farm} Farm / ${audit.verdicts.Marginal} Marginal / ${audit.verdicts.Skip} Skip, ${share}, ` +
-    `median range x${audit.range_widths.median_ratio} wide, median rank span ${audit.rank_spans.median_span}\n`
+    `median range x${audit.range_widths.median_ratio} wide, median rank span ${audit.rank_spans.median_span}; ` +
+    `${sensitivityNote(audit)}\n`
+  );
+}
+
+/**
+ * Verdict sensitivity to the ticket size. The cover prices every verdict
+ * under one stated scenario; a reader with a smaller or larger ticket should
+ * see how the Farm list moves before trusting it. Each row is re-priced with
+ * the model's own verdict function at four ticket sizes, holding the drop
+ * share, horizon, T-bill rate and hurdle at the scenario's values, so the
+ * only thing moving is the capital at risk.
+ */
+export function ticketSensitivity(
+  radar: Radar,
+  reprice: (row: RadarRow, ticketUsd: number) => { verdict: string; net_per_hour: number },
+): RadarAudit['sensitivity'] {
+  const tickets = [1000, 2500, 7500, 25000, 100000];
+  return tickets.map((ticket) => {
+    let farm = 0;
+    let marginal = 0;
+    let skip = 0;
+    let best = 0;
+    for (const row of radar.rows) {
+      const priced = reprice(row, ticket);
+      if (priced.verdict === 'Farm') farm += 1;
+      else if (priced.verdict === 'Marginal') marginal += 1;
+      else skip += 1;
+      if (priced.net_per_hour > best) best = priced.net_per_hour;
+    }
+    return {
+      ticket_usd: ticket,
+      farm,
+      marginal,
+      skip,
+      best_net_per_hour: round(best, 2),
+    };
+  });
+}
+
+/**
+ * Verdicts broken down by category. A board whose Farm rows all sit in one
+ * category is a category bet wearing a radar's clothes; this table makes
+ * that visible in the audit document instead of leaving it to eyeballing
+ * the dashboard filters.
+ */
+export function categoryVerdicts(rows: RadarRow[]): RadarAudit['category_verdicts'] {
+  const byCategory = new Map<string, { farm: number; marginal: number; skip: number }>();
+  for (const row of rows) {
+    const key = row.category ?? '(none)';
+    const entry = byCategory.get(key) ?? { farm: 0, marginal: 0, skip: 0 };
+    if (row.verdict.verdict === 'Farm') entry.farm += 1;
+    else if (row.verdict.verdict === 'Marginal') entry.marginal += 1;
+    else entry.skip += 1;
+    byCategory.set(key, entry);
+  }
+  return [...byCategory.entries()]
+    .map(([category, v]) => ({ category, ...v }))
+    .sort((a, b) => b.farm - a.farm || b.marginal - a.marginal || a.category.localeCompare(b.category));
+}
+
+/**
+ * The audit's own reading of the sensitivity table, in one sentence for the
+ * stdout line: how many rows stay Farm when the ticket shrinks to $1,000,
+ * which is the size a cautious first-time farmer would actually risk.
+ */
+export function sensitivityNote(audit: RadarAudit): string {
+  const small = audit.sensitivity.find((s) => s.ticket_usd === 1000);
+  const stated = audit.sensitivity.find((s) => s.ticket_usd === 7500);
+  if (!small || !stated) return 'sensitivity table incomplete';
+  return (
+    `at a $1,000 ticket ${small.farm} rows still clear the hurdle ` +
+    `(against ${stated.farm} at the stated $7,500), best net $${small.best_net_per_hour}/hour`
   );
 }
