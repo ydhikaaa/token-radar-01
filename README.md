@@ -80,6 +80,31 @@ The dashboard also re-checks itself on the cover: board rows recomputed, ranks 1
 order with values never rising, totals and checksum equal to `main.ts`, every implied value
 recomputed as launch × odds, watchlist 40 of 40, ledger 758 of 758.
 
+## The audit layer
+
+Round 6 adds a second reading of the finished board in `lib/audit.ts`. It does not
+re-price anything: it takes the completed radar and recomputes, from the rows
+themselves, the claims the cover makes — the ledger accounting for all 758
+protocols exactly once, ranks contiguous and sorted, every implied value equal to
+launch value times odds, printed ranges bracketing their point estimates, verdict
+arithmetic closing to the cent, Farm rows clearing the stated hurdle and Skip rows
+netting zero or less, the watchlist fully ranked, and both models beating their
+blind-test baselines. Fifteen named checks, each with its numbers attached, land in
+`audit.json` beside `board.json`; a failed check is reported by name rather than
+smoothed over. Building the audit caught a real defect: three rows carried
+bootstrap rank ranges sitting wholly beside the rank they described, so the ranges
+now widen to bracket their own rank.
+
+The audit also prints what the cover cannot fit: column summaries for implied
+value, launch value, odds, TVL and net per hour; how much of the headline value
+the top 1, 3, 5, 10, 25 and 50 rows carry (the top 10 hold 17%); the odds
+distribution in fixed buckets; median range width and rank span; implied value and
+verdicts by category; and a sensitivity table re-pricing every verdict at ticket
+sizes from $1,000 to $100,000. That table is the honest caveat to the Farm list:
+at a $1,000 ticket no row clears the $25/hour hurdle, because the plan hours are
+fixed while the expected drop scales with the ticket. The stated $7,500 scenario
+is where 33 rows clear it, and the dashboard reprices live under your own numbers.
+
 ## Run it
 
 ```
